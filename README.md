@@ -5,14 +5,14 @@
 
 A [ZeroFailed](https://github.com/zerofailed/ZeroFailed) extension that provides deployment features for Microsoft Power Platform environments and Dataverse solutions.
 
-> **Status:** under development. The extension has no features yet, and no version has been released.
+> **Status:** under development. So far, the extension checks the Power Platform settings in each environment's configuration. No version has been released.
 
 ## Overview
 
 | Component Type | Included | Notes |
 | -------------- | -------- | ----- |
-| Tasks          | planned  | |
-| Functions      | planned  | |
+| Tasks          | yes      | |
+| Functions      | yes      | |
 | Processes      | no       | Designed to be compatible with the default process provided by the [ZeroFailed.Deploy.Common](https://github.com/zerofailed/ZeroFailed.Deploy.Common) extension |
 
 For more information about the different component types, please refer to the [ZeroFailed documentation](https://github.com/zerofailed/ZeroFailed/blob/main/README.md#extensions).

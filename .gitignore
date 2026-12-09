@@ -11,3 +11,6 @@ _packages/
 .zf/extensions/
 PesterTestResults.xml
 PesterCodeCoverage.xml
+
+# Diff explanations from the code-review-tools plugin
+.explanations/

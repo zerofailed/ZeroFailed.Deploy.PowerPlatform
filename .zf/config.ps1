@@ -12,7 +12,7 @@ $zerofailedExtensions = @(
 
 # Set the required build options
 $PesterTestsDir = "$here/module"
-$PesterCodeCoveragePaths = @("$PesterTestsDir/functions")
+$PesterCodeCoveragePaths = @("$PesterTestsDir/functions", "$PesterTestsDir/tasks/properties.helpers.ps1")
 $PesterExcludeTagFilter = 'Integration'
 $PowerShellModulesToPublish = @(
     @{

@@ -6,6 +6,10 @@ BeforeAll {
     # sut
     . $PSCommandPath.Replace('.Tests.ps1', '.ps1')
     . $PSScriptRoot/_getHttpRetryDelay.ps1
+    . $PSScriptRoot/_sendDataverseRequest.ps1
+    . $PSScriptRoot/_getDataverseEnvironmentRoot.ps1
+    . $PSScriptRoot/_testDataverseRequestRepeatable.ps1
+    . $PSScriptRoot/_readDataverseError.ps1
     . $PSScriptRoot/_convertFromDataverseJson.ps1
     . $PSScriptRoot/_convertJsonElement.ps1
 
@@ -343,6 +347,7 @@ Describe '_invokeDataverseWebApi' {
 
             $thrown.Exception.Message | Should -BeExactly "The request GET $apiRoot/accounts failed, after 2 retries. The connection was reset."
             $thrown.Exception.InnerException | Should -BeOfType [System.Net.Http.HttpRequestException]
+            $thrown.Exception.Data['DataverseRequestMightHaveRun'] | Should -BeTrue
             Should -Invoke _sendHttpRequest -Times 3
         }
 

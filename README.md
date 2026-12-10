@@ -5,7 +5,7 @@
 
 A [ZeroFailed](https://github.com/zerofailed/ZeroFailed) extension that provides deployment features for Microsoft Power Platform environments and Dataverse solutions.
 
-> **Status:** under development. So far, the extension checks the Power Platform settings in each environment's configuration. No version has been released.
+> **Status:** under development. So far, the extension checks the Power Platform settings in each environment's configuration, and can sign the Power Platform CLI in. No version has been released.
 
 ## Overview
 
@@ -46,7 +46,7 @@ The extension depends on [ZeroFailed.Deploy.Azure](https://github.com/zerofailed
 Using the features in this extension requires:
 
 - PowerShell 7.4 or later
-- The [Power Platform CLI](https://learn.microsoft.com/power-platform/developer/cli/introduction) (`pac`)
+- The [Power Platform CLI](https://learn.microsoft.com/power-platform/developer/cli/introduction) (`pac`). If it isn't installed, the deployment installs it as a .NET global tool, which needs the .NET SDK.
 - The `Az.Accounts` PowerShell module
 
 ## Building this extension

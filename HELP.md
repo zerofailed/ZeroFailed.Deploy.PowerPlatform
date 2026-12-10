@@ -75,4 +75,83 @@ The Power Platform environment to deploy to. The tasks that create and configure
 | ---- | ----------- |
 | [`Confirm-PowerPlatformDeploymentConfig`](docs/functions/Confirm-PowerPlatformDeploymentConfig.md) | Checks the Power Platform settings in a deployment configuration, and returns the configuration with those settings in their normal form. |
 
+## Power Platform CLI
+
+This group makes sure that the [Power Platform CLI](https://learn.microsoft.com/power-platform/developer/cli/introduction) (`pac`) is available to the deployment.
+
+If `pac` isn't on the PATH, the `ensurePacCli` task installs it as a .NET global tool (`Microsoft.PowerApps.CLI.Tool`). This needs the .NET SDK on the agent. It doesn't update a `pac` that is already installed, but fails the deployment if that version is older than `PacCliMinimumVersion`.
+
+The task doesn't run in a stage of its own. `connectPowerPlatform` lists it as a dependency, so a deployment that doesn't use `pac` doesn't install it.
+
+### Properties
+
+| Name                   | Default Value | ENV Override                           | Description |
+| ---------------------- | ------------- | -------------------------------------- | ----------- |
+| `SkipEnsurePacCli`     | $false        | `ZF_DEPLOY_PP_SKIP_ENSURE_PAC_CLI`     | When true, the `ensurePacCli` task doesn't check for, or install, the Power Platform CLI. |
+| `PacCliMinimumVersion` | "2.16.1"      | `ZF_DEPLOY_PP_PAC_CLI_MINIMUM_VERSION` | The oldest version of the Power Platform CLI that the deployment accepts. The deployment fails if the installed version is older. |
+| `PacCliVersion`        | ""            | `ZF_DEPLOY_PP_PAC_CLI_VERSION`         | The version of the Power Platform CLI to install when it isn't already installed. When empty, the latest version is installed. |
+
+### Tasks
+
+| Name           | Description |
+| -------------- | ----------- |
+| `ensurePacCli` | Checks that the Power Platform CLI is installed and at the minimum version, and installs it when it's missing. Runs only as a dependency of `connectPowerPlatform`. |
+
+## Signing in
+
+The deployment signs in twice, because it uses two kinds of tool:
+
+- The `connectAzure` task, from [ZeroFailed.Deploy.Azure](https://github.com/zerofailed/ZeroFailed.Deploy.Azure), signs Azure PowerShell in. The tasks that call the Dataverse Web API get their access tokens from that sign-in.
+- The `connectPowerPlatform` task signs the Power Platform CLI in, for the tasks that run `pac`.
+
+The `connectPowerPlatform` task doesn't run in a stage of its own. Tasks that run `pac` list it as a dependency, so a deployment that doesn't need `pac` never signs it in. No task in the extension needs it yet.
+
+The task signs in with a named `pac` authentication profile, `zf-deploy` by default. `PowerPlatformAuthMode` sets how it signs in:
+
+| Mode                   | Signs in as     | Use it                                       | Needs |
+| ---------------------- | --------------- | -------------------------------------------- | ----- |
+| `Auto`                 | Depends on where the deployment runs | Anywhere: see below     | |
+| `DeviceCode`           | A person        | On a local computer, including a dev container without a browser | |
+| `Interactive`          | A person        | On a local computer with a browser           | |
+| `GitHubFederated`      | An application  | In GitHub Actions, with OIDC federated credentials | A tenant ID, `PowerPlatformClientId` |
+| `AzureDevOpsFederated` | An application  | In Azure Pipelines, with workload identity federation | A tenant ID, `PowerPlatformClientId` |
+| `ManagedIdentity`      | An application  | On an Azure resource with a managed identity | `PowerPlatformClientId` for a user-assigned identity |
+| `Existing`             | Whoever signed in | When you signed `pac` in before the deployment | |
+
+`DeviceCode`, `Interactive` and the federated modes sign in to the tenant in `PowerPlatformTenantId`. When that is empty, the task uses `azureTenantId` from the environment's configuration, which `connectAzure` also uses. So you normally set the tenant once, in the configuration. Two modes don't use a tenant ID:
+
+- `ManagedIdentity` signs in to the tenant that the identity belongs to.
+- `Existing` uses the active profile as it is, and doesn't check its tenant. Make sure that you signed `pac` in to the same tenant as the configuration.
+
+`Auto` chooses the mode from where the deployment runs:
+
+- In GitHub Actions, it chooses `GitHubFederated`.
+- In Azure Pipelines, it chooses `AzureDevOpsFederated`.
+- In another CI system, the deployment fails. A sign-in that needs a person can't work there, so set the mode instead. `Auto` recognises a CI system when `CI` is `true` or `1`. It also recognises the variables of Jenkins, TeamCity, Buildkite and AWS CodeBuild. Other CI systems must set the mode. Otherwise, the deployment waits for a device code sign-in.
+- On a local computer, it chooses `DeviceCode`.
+
+The federated modes need a way to request an OIDC token, however they're chosen. The task checks for it before it calls `pac`:
+
+- In GitHub Actions, give the job the permission `id-token: write`. This sets `ACTIONS_ID_TOKEN_REQUEST_URL` and `ACTIONS_ID_TOKEN_REQUEST_TOKEN`.
+- In Azure Pipelines, set `PAC_ADO_ID_TOKEN_REQUEST_URL` and `PAC_ADO_ID_TOKEN_REQUEST_TOKEN` in the pipeline step, from a service connection that uses workload identity federation.
+
+Each time it runs, the task deletes the profile and signs in again. The profile then always has the configured tenant and identity. If the sign-in fails, the profile is gone, and `pac` makes another of your profiles active. On a local computer, that means a new device code each time. To sign in once and reuse the sign-in, run `pac auth create` yourself, and set `PowerPlatformAuthMode` to `Existing`. The task then checks that `pac` has a profile, and uses the active one.
+
+`pac` keeps its profiles, and the choice of active profile, for each operating system user. If two deployments run at the same time as one user, each can replace the other's sign-in. So can a build and a deployment. This can happen on a self-hosted agent. Run them as different users, or one at a time. The build and the deployment use different profile names by default, but `pac` has only one active profile.
+
+### Properties
+
+| Name                           | Default Value | ENV Override                     | Description |
+| ------------------------------ | ------------- | -------------------------------- | ----------- |
+| `PowerPlatformAuthMode`        | "Auto"        | `ZF_DEPLOY_PP_AUTH_MODE`         | How the `connectPowerPlatform` task signs `pac` in. See the table above. |
+| `PowerPlatformTenantId`        | ""            | `ZF_DEPLOY_PP_TENANT_ID`         | The ID of the Microsoft Entra tenant to sign in to. When empty, the task uses `azureTenantId` from the environment's configuration. |
+| `PowerPlatformClientId`        | ""            | `ZF_DEPLOY_PP_CLIENT_ID`         | The application (client) ID of the service principal, or of a user-assigned managed identity. `DeviceCode` and `Interactive` don't use it. |
+| `PowerPlatformAuthProfileName` | "zf-deploy"   | `ZF_DEPLOY_PP_AUTH_PROFILE_NAME` | The name of the `pac` authentication profile that the task creates. From 1 to 30 characters. |
+
+### Tasks
+
+| Name                   | Description |
+| ---------------------- | ----------- |
+| `connectPowerPlatform` | Signs `pac` in with the configured mode, after `ensurePacCli` and `readConfiguration`. Runs only as a dependency of a task that runs `pac`. |
+
 <!-- END_GENERATED_HELP -->

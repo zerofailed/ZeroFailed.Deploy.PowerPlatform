@@ -75,6 +75,37 @@ The Power Platform environment to deploy to. The tasks that create and configure
 | ---- | ----------- |
 | [`Confirm-PowerPlatformDeploymentConfig`](docs/functions/Confirm-PowerPlatformDeploymentConfig.md) | Checks the Power Platform settings in a deployment configuration, and returns the configuration with those settings in their normal form. |
 
+## What-if mode and safeguards
+
+This group sets how careful the deployment is with the Power Platform environment. The tasks that change Power Platform follow these settings. No such task exists yet, so for now the group only reports which safeguards apply.
+
+- **What-if mode.** With `PowerPlatformWhatIf` set to true, the deployment makes no changes to Power Platform. It lists the changes that a real run would make. The Sample's `deploy.ps1` turns it on with a `-PowerPlatformWhatIf` switch, because InvokeBuild reserves the name `-WhatIf`.
+- **Operations that can't be undone.** Copying one environment over another, for example, needs `PowerPlatformAllowDestructive` set to true. Without it, the deployment stops before the operation. In what-if mode, it writes a warning instead and carries on, so that the what-if run lists the changes after it too. The list at the end says which changes would stop a real run.
+- **Production.** When `ppEnvironment.isProduction` is true, or `ppEnvironment.type` is `Production`, the deployment never overwrites the environment, even with `PowerPlatformAllowDestructive`. A what-if run stops there too.
+- **Adopted environments.** When `ppEnvironment.adoptExisting` is true, the deployment never creates the environment or changes its type, region or language. It lists each difference from the configuration as a change that it left unchanged.
+
+At the end of each run, the deployment lists the changes. Each one is a change it made, a change that a real run would make, or a difference it left unchanged. It writes the list even when the run fails, so you can see what changed before the failure. For example:
+
+```text
+Power Platform changes: 1 made, 1 that a real run would make, 1 left unchanged.
+  Created environment 'contoso-test' (Sandbox, unitedkingdom)
+  What if: would update team 'Makers' (add role 'Basic User')
+  Left unchanged: would update environment 'contoso-test' (region 'europe' to 'unitedkingdom')
+```
+
+### Properties
+
+| Name                            | Default Value | ENV Override                     | Description |
+| ------------------------------- | ------------- | -------------------------------- | ----------- |
+| `PowerPlatformWhatIf`           | $false        | `ZF_DEPLOY_PP_WHAT_IF`           | When true, the deployment lists the changes that it would make to Power Platform, and makes none. Either the environment variable or a `-PowerPlatformWhatIf` switch on the deployment script turns it on. |
+| `PowerPlatformAllowDestructive` | $false        | `ZF_DEPLOY_PP_ALLOW_DESTRUCTIVE` | When true, the deployment can run operations that can't be undone. It never overwrites a production environment. |
+
+### Tasks
+
+| Name                      | Description |
+| ------------------------- | ----------- |
+| `initPowerPlatformSafety` | Says which safeguards apply to the run, and lists the changes at the end of the run. Runs in the `Init` stage, after `validatePowerPlatformConfig`. |
+
 ## Power Platform CLI
 
 This group makes sure that the [Power Platform CLI](https://learn.microsoft.com/power-platform/developer/cli/introduction) (`pac`) is available to the deployment.

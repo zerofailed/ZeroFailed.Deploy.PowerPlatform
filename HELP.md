@@ -185,4 +185,31 @@ Each time it runs, the task deletes the profile and signs in again. The profile 
 | ---------------------- | ----------- |
 | `connectPowerPlatform` | Signs `pac` in with the configured mode, after `ensurePacCli` and `readConfiguration`. Runs only as a dependency of a task that runs `pac`. |
 
+## Solution import
+
+These functions import solution zip files, such as the ones that [ZeroFailed.Build.PowerPlatform](https://github.com/zerofailed/ZeroFailed.Build.PowerPlatform) packs. No task calls them yet. The `importSolutions` task will.
+
+`Import-DataverseSolution` imports a zip file with `pac solution import --async`, so it needs the `pac` sign-in from `connectPowerPlatform`. It also reads the installed version of the solution through the Dataverse Web API, so it needs the Azure sign-in from `connectAzure`. It follows the [safeguards](#what-if-mode-and-safeguards). In what-if mode it doesn't import, and an import with `-ForceOverwrite` needs `PowerPlatformAllowDestructive`.
+
+An upgrade (`-Upgrade`) of a managed solution deletes the components that the new version doesn't have, with their data. This is the usual way to deploy a managed solution, so the safeguards treat it as an ordinary change. The list of changes says when an import is an upgrade.
+
+When an import fails, the error has more than the short message from `pac`. The function reads the import job that Dataverse kept for the import, and the error lists the components that failed, such as:
+
+```text
+The import of the solution 'Contoso' 1.2.0.0 into https://contoso-test.crm.dynamics.com failed. 'pac solution import' failed with exit code 1:
+Error: The import failed.
+The import job 00000000-0000-0000-0000-000000000021 stopped at 40%.
+These components failed:
+  - entity 'Order': The attribute contoso_total can't be changed from Money to Decimal. (0x80044339)
+```
+
+`Get-DataverseImportJobReport` reads an import job on its own, for example to look at an import that someone ran by hand.
+
+### Functions
+
+| Name | Description |
+| ---- | ----------- |
+| [`Import-DataverseSolution`](docs/functions/Import-DataverseSolution.md) | Imports a solution zip file into a Dataverse environment, and reports the components that failed when the import fails. |
+| [`Get-DataverseImportJobReport`](docs/functions/Get-DataverseImportJobReport.md) | Reads a solution import job from Dataverse, with the components that failed. |
+
 <!-- END_GENERATED_HELP -->

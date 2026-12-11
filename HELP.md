@@ -27,7 +27,7 @@ Inside a Power Platform setting, a name that the extension doesn't know is an er
 
 ### ppEnvironment
 
-The Power Platform environment to deploy to. The tasks that create and configure environments, and that deploy to them, are still to come. So far, only the check uses these settings.
+The Power Platform environment to deploy to. The `importSolutions` task uses `url`, and the safeguards use `isProduction` and `adoptExisting`. The tasks that create and configure environments are still to come.
 
 ```powershell
 # config/test.ps1
@@ -40,6 +40,7 @@ The Power Platform environment to deploy to. The tasks that create and configure
         language = 1033
         currency = 'GBP'
         auditEnabled = $false
+        url = 'https://contoso-test.crm11.dynamics.com'
     }
 }
 ```
@@ -54,8 +55,33 @@ The Power Platform environment to deploy to. The tasks that create and configure
 | `currency`      | Text         |            | The base currency, as a three-letter code in capitals, such as `USD`, `EUR` or `GBP`. Required unless `adoptExisting` is true. |
 | `managed`       | True/false   | `$null`    | Whether the environment is a Managed Environment. When it's not set, the deployment doesn't change it. |
 | `auditEnabled`  | True/false   | `$null`    | Whether auditing is on. When it's not set, the deployment doesn't change it. |
+| `url`           | Text         |            | The https URL of the environment, with no path, such as `https://contoso-test.crm11.dynamics.com`. It must start with `https://<domain>.`. The `importSolutions` task needs it. Later, the tasks that create and find environments will look it up when it's not set. |
 | `isProduction`  | True/false   | `$false`   | Whether the environment is a production environment. The deployment's safeguards for production depend on it. It must be true when `type` is `Production`. |
 | `adoptExisting` | True/false   | `$false`   | When true, the deployment uses an environment that already exists, and never creates it or changes its type, region or language. |
+
+### ppSolutions
+
+The solutions that the `importSolutions` task imports, in the order of the list. Put a solution before the solutions that depend on it. Each `name` is the name of a solution in the build. It's also the name of the solution's folder in the build's artefacts.
+
+```powershell
+# config/test.ps1
+@{
+    ppSolutions = @(
+        @{ name = 'ContosoCore' }
+        @{ name = 'ContosoApp'; packageType = 'Managed' }
+    )
+}
+```
+
+| Name               | Type       | Default  | Description |
+| ------------------ | ---------- | -------- | ----------- |
+| `name`             | Text       |          | Required. The name of the solution in the build. |
+| `packageType`      | Text       |          | `Managed` or `Unmanaged`. Needed when the build packed both. When it's not set, the task imports the only zip file that the build packed. |
+| `upgrade`          | True/false | `$true`  | Upgrade a managed solution in one step, which deletes the components that the new version doesn't have. It applies only when the zip file and the installed solution are managed, and the installed version is earlier. |
+| `skipLowerVersion` | True/false | `$true`  | Don't import when the environment already has the same version, or a later one. |
+| `activatePlugins`  | True/false | `$true`  | Activate the plug-ins and workflows in the solution. |
+| `publishChanges`   | True/false | `$null`  | Publish the customisations after the import. When it's not set, the task publishes the customisations of an unmanaged solution only. The import publishes a managed solution's customisations. |
+| `forceOverwrite`   | True/false | `$false` | Overwrite unmanaged customisations. This can't be undone, so it needs `PowerPlatformAllowDestructive`. |
 
 ### Properties
 
@@ -187,7 +213,11 @@ Each time it runs, the task deletes the profile and signs in again. The profile 
 
 ## Solution import
 
-These functions import solution zip files, such as the ones that [ZeroFailed.Build.PowerPlatform](https://github.com/zerofailed/ZeroFailed.Build.PowerPlatform) packs. No task calls them yet. The `importSolutions` task will.
+The `importSolutions` task imports the solutions in [`ppSolutions`](#ppsolutions), in the order of the list. It reads them from the folder in which [ZeroFailed.Build.PowerPlatform](https://github.com/zerofailed/ZeroFailed.Build.PowerPlatform) packed them. It imports in the `Deploy` stage. When the configuration has no `ppSolutions` list, it does nothing, and doesn't sign `pac` in.
+
+The build packs each solution into its own folder, with the zip files and a `manifest.json` that lists them. Give the deployment the build's `_packages/powerplatform` folder, for example by downloading the build's artefact into the same place. In the `Init` stage, before `connectAzure` signs in, the `findSolutionsToImport` task checks `PowerPlatformImportTimeoutMinutes`, `ppEnvironment.url` and the list. It also finds the zip file of each solution. It checks that the zip file holds the solution, version and package type in the manifest. So a missing zip file or a mistake in the settings stops the deployment before it changes anything. It does these checks even when `SkipValidatePowerPlatformConfig` is true.
+
+The task imports each solution with `Import-DataverseSolution`, and adds the change to the list at the end of the run. It stops at the first import that fails. In what-if mode it imports nothing, and lists the imports that it would run. It still signs `pac` in, so a what-if run checks the sign-in too. It doesn't use deployment settings files yet.
 
 `Import-DataverseSolution` imports a zip file with `pac solution import --async`, so it needs the `pac` sign-in from `connectPowerPlatform`. It also reads the installed version of the solution through the Dataverse Web API, so it needs the Azure sign-in from `connectAzure`. It follows the [safeguards](#what-if-mode-and-safeguards). In what-if mode it doesn't import, and an import with `-ForceOverwrite` needs `PowerPlatformAllowDestructive`.
 
@@ -204,6 +234,22 @@ These components failed:
 ```
 
 `Get-DataverseImportJobReport` reads an import job on its own, for example to look at an import that someone ran by hand.
+
+### Properties
+
+| Name                                 | Default Value             | ENV Override                           | Description |
+| ------------------------------------ | ------------------------- | -------------------------------------- | ----------- |
+| `SkipImportSolutions`                | $false                    | `ZF_DEPLOY_PP_SKIP_IMPORT_SOLUTIONS`   | When true, the `importSolutions` task doesn't import the solutions in `ppSolutions`. |
+| `PowerPlatformSolutionArtifactsPath` | "_packages/powerplatform" | `ZF_DEPLOY_PP_SOLUTION_ARTIFACTS_PATH` | The folder with the solutions that the build packed, with a folder for each solution. A relative path is relative to the deployment script's folder. |
+| `PowerPlatformImportTimeoutMinutes`  | 60                        | `ZF_DEPLOY_PP_IMPORT_TIMEOUT_MINUTES`  | The longest time to wait for each solution's import to finish, in minutes, from 1 to 1440. |
+
+### Tasks
+
+| Name                    | Description |
+| ----------------------- | ----------- |
+| `importSolutions`       | Imports the solutions in `ppSolutions`, in the order of the list. Runs in the `Deploy` stage. |
+| `findSolutionsToImport` | Checks the `ppSolutions` settings, and finds and checks the zip file of each solution. Runs in the `Init` stage, before `connectAzure` signs in. |
+| `runSolutionImports`    | Signs in with `connectAzure` and `connectPowerPlatform`, and imports the solutions. Runs as part of `importSolutions`, and only when there are solutions to import. |
 
 ### Functions
 

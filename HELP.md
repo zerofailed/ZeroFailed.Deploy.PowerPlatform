@@ -217,7 +217,37 @@ The `importSolutions` task imports the solutions in [`ppSolutions`](#ppsolutions
 
 The build packs each solution into its own folder, with the zip files and a `manifest.json` that lists them. Give the deployment the build's `_packages/powerplatform` folder, for example by downloading the build's artefact into the same place. In the `Init` stage, before `connectAzure` signs in, the `findSolutionsToImport` task checks `PowerPlatformImportTimeoutMinutes`, `ppEnvironment.url` and the list. It also finds the zip file of each solution. It checks that the zip file holds the solution, version and package type in the manifest. So a missing zip file or a mistake in the settings stops the deployment before it changes anything. It does these checks even when `SkipValidatePowerPlatformConfig` is true.
 
-The task imports each solution with `Import-DataverseSolution`, and adds the change to the list at the end of the run. It stops at the first import that fails. In what-if mode it imports nothing, and lists the imports that it would run. It still signs `pac` in, so a what-if run checks the sign-in too. It doesn't use deployment settings files yet.
+The task imports each solution with `Import-DataverseSolution`, and adds the change to the list at the end of the run. It stops at the first import that fails. In what-if mode it imports nothing, and lists the imports that it would run. It still signs `pac` in, so a what-if run checks the sign-in too.
+
+### Deployment settings
+
+A solution's environment variables and connection references need different values in each environment. The build writes a deployment settings template next to each solution's zip files. The template lists the solution's environment variables and connection references, with empty values. Give the deployment the values for each environment in a JSON file, `deploymentSettings/<EnvironmentName>.json`, next to the deployment script:
+
+```json
+{
+  "Contoso": {
+    "environmentVariables": {
+      "contoso_ApiUrl": "https://api.example.com"
+    },
+    "connectionReferences": {
+      "contoso_dataverse": "<connection ID>"
+    }
+  }
+}
+```
+
+Each property is the name of a solution in `ppSolutions`. In `environmentVariables`, give each environment variable's schema name and value. In `connectionReferences`, give each connection reference's logical name and the ID of the connection to use. Each value must be text, and not blank. The task ignores case in all these names, and in the file name, even on Linux.
+
+In the `Init` stage, `findSolutionsToImport` reads the file, and fills in each solution's template with `Merge-DeploymentSettings`. It writes the result to a temporary folder, and the import passes it to `pac`. Only the current user can read the folder. When the CI job has its own temporary folder, the task uses it. The task removes the folder when the run ends. These problems stop the deployment:
+
+- a name that the solution's template doesn't list, such as a typing mistake
+- a solution that `ppSolutions` doesn't list
+- a value for a solution that has no template
+- a value that isn't text, or is blank
+
+An item without a value only gives a warning. The import leaves the item as it is in the environment. So the item keeps its current value, or its default value. When there's no file for the environment, every item is without a value. Don't put secrets in the file. A secret environment variable takes a reference to an Azure Key Vault secret, not the secret itself.
+
+### How an import works
 
 `Import-DataverseSolution` imports a zip file with `pac solution import --async`, so it needs the `pac` sign-in from `connectPowerPlatform`. It also reads the installed version of the solution through the Dataverse Web API, so it needs the Azure sign-in from `connectAzure`. It follows the [safeguards](#what-if-mode-and-safeguards). In what-if mode it doesn't import, and an import with `-ForceOverwrite` needs `PowerPlatformAllowDestructive`.
 
@@ -242,13 +272,14 @@ These components failed:
 | `SkipImportSolutions`                | $false                    | `ZF_DEPLOY_PP_SKIP_IMPORT_SOLUTIONS`   | When true, the `importSolutions` task doesn't import the solutions in `ppSolutions`. |
 | `PowerPlatformSolutionArtifactsPath` | "_packages/powerplatform" | `ZF_DEPLOY_PP_SOLUTION_ARTIFACTS_PATH` | The folder with the solutions that the build packed, with a folder for each solution. A relative path is relative to the deployment script's folder. |
 | `PowerPlatformImportTimeoutMinutes`  | 60                        | `ZF_DEPLOY_PP_IMPORT_TIMEOUT_MINUTES`  | The longest time to wait for each solution's import to finish, in minutes, from 1 to 1440. |
+| `PowerPlatformDeploymentSettingsPath` | "deploymentSettings"     | `ZF_DEPLOY_PP_DEPLOYMENT_SETTINGS_PATH` | The folder with the deployment settings files, one for each environment, called `<EnvironmentName>.json`. A relative path is relative to the deployment script's folder. |
 
 ### Tasks
 
 | Name                    | Description |
 | ----------------------- | ----------- |
 | `importSolutions`       | Imports the solutions in `ppSolutions`, in the order of the list. Runs in the `Deploy` stage. |
-| `findSolutionsToImport` | Checks the `ppSolutions` settings, and finds and checks the zip file of each solution. Runs in the `Init` stage, before `connectAzure` signs in. |
+| `findSolutionsToImport` | Checks the `ppSolutions` settings, finds and checks the zip file of each solution, and fills in each solution's deployment settings. Runs in the `Init` stage, before `connectAzure` signs in. |
 | `runSolutionImports`    | Signs in with `connectAzure` and `connectPowerPlatform`, and imports the solutions. Runs as part of `importSolutions`, and only when there are solutions to import. |
 
 ### Functions
@@ -257,5 +288,6 @@ These components failed:
 | ---- | ----------- |
 | [`Import-DataverseSolution`](docs/functions/Import-DataverseSolution.md) | Imports a solution zip file into a Dataverse environment, and reports the components that failed when the import fails. |
 | [`Get-DataverseImportJobReport`](docs/functions/Get-DataverseImportJobReport.md) | Reads a solution import job from Dataverse, with the components that failed. |
+| [`Merge-DeploymentSettings`](docs/functions/Merge-DeploymentSettings.md) | Fills in a solution's deployment settings template with the values for one environment. |
 
 <!-- END_GENERATED_HELP -->

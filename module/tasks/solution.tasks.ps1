@@ -7,7 +7,7 @@
 # Synopsis: Imports the solutions in 'ppSolutions' from the environment's configuration, in the order of the list, with the deployment's safeguards. It runs in the Deploy stage, after 'findSolutionsToImport' has found every zip file in the Init stage.
 task importSolutions -If { !$SkipImportSolutions } -After DeployCore findSolutionsToImport,runSolutionImports
 
-# Synopsis: Checks the 'ppSolutions' settings, and finds and checks the zip file of each solution. It runs in the Init stage, before 'connectAzure' signs in, so that a mistake stops the deployment before it changes anything.
+# Synopsis: Checks the 'ppSolutions' settings, finds and checks the zip file of each solution, and fills in each solution's deployment settings template with the environment's values. It runs in the Init stage, before 'connectAzure' signs in, so that a mistake stops the deployment before it changes anything.
 # '-Before connectAzure' makes it run before the sign-in. '-After InitCore' makes it run when 'connectAzure' is skipped, because a skipped task skips its dependencies too.
 # It depends on 'readConfiguration' directly, because 'initPowerPlatformSafety' reaches it only through 'validatePowerPlatformConfig', which 'SkipValidatePowerPlatformConfig' can skip.
 # InvokeBuild checks a task's condition before it runs the task's dependencies, so the conditions can't read the configuration. This task reads it, and 'runSolutionImports' runs only when this task found solutions.
@@ -32,9 +32,10 @@ task findSolutionsToImport -If { !$SkipImportSolutions } -After InitCore -Before
         throw "'PowerPlatformImportTimeoutMinutes' is '$PowerPlatformImportTimeoutMinutes'. It must be a whole number of minutes, from 1 to 1440."
     }
 
+    $root = $here ? $here : (Get-Location).Path
     $artifactsPath = "$PowerPlatformSolutionArtifactsPath".Trim()
     if (![IO.Path]::IsPathRooted($artifactsPath)) {
-        $artifactsPath = Join-Path ($here ? $here : (Get-Location).Path) $artifactsPath
+        $artifactsPath = Join-Path $root $artifactsPath
     }
 
     $environmentUrl = _getPowerPlatformEnvironmentUrl -Environment $script:DeploymentConfig.ppEnvironment
@@ -49,9 +50,90 @@ task findSolutionsToImport -If { !$SkipImportSolutions } -After InitCore -Before
         $imports.Add($artifact)
     }
 
+    # Fill in each solution's deployment settings template with the environment's values, so that a mistake in them stops the deployment here
+    $settingsFolder = "$PowerPlatformDeploymentSettingsPath".Trim()
+    if ($settingsFolder -and ![IO.Path]::IsPathRooted($settingsFolder)) {
+        $settingsFolder = Join-Path $root $settingsFolder
+    }
+    $settingsFile = $settingsFolder -and $EnvironmentName ? (Join-Path $settingsFolder "$EnvironmentName.json") : $null
+    if ($settingsFile -and (Test-Path -LiteralPath $settingsFolder -PathType Container)) {
+        # Environment names ignore case, but file names don't on Linux
+        $found = @(Get-ChildItem -LiteralPath $settingsFolder -File | Where-Object Name -eq "$EnvironmentName.json")
+        if ($found.Count -gt 1) {
+            throw "The folder '$settingsFolder' has more than one deployment settings file for the environment '$EnvironmentName': $(($found.Name | Sort-Object) -join ', '). Keep one of them."
+        }
+        if ($found) { $settingsFile = $found[0].FullName }
+    }
+    $values = @{}
+    if ($settingsFile -and (Test-Path -LiteralPath $settingsFile -PathType Leaf)) {
+        $values = _readDeploymentSettingsValues -Path $settingsFile
+        $unknown = @($values.Keys | Where-Object { $name = $_; !($imports | Where-Object { $_.Name -eq $name }) } | Sort-Object)
+        if ($unknown) {
+            throw "The deployment settings file '$settingsFile' has values for $($unknown | ForEach-Object { "'$_'" } | Join-String -Separator ', '), which 'ppSolutions' doesn't list."
+        }
+        $source = "in '$settingsFile'"
+    }
+    elseif ($settingsFile) {
+        $source = "because there's no deployment settings file at '$settingsFile'"
+    }
+    else {
+        $source = "because there's no deployment settings file: 'EnvironmentName' or 'PowerPlatformDeploymentSettingsPath' is empty"
+    }
+
+    $outputFolder = $null
+    foreach ($import in $imports) {
+        $solutionValues = $values[$import.Name]
+        if (!$import.SettingsTemplatePath) {
+            if ($solutionValues -and ($solutionValues.EnvironmentVariables.Count + $solutionValues.ConnectionReferences.Count) -gt 0) {
+                throw "The deployment settings file '$settingsFile' has values for the solution '$($import.Name)', but the build didn't create a deployment settings template for it. The build creates one in its 'createDeploymentSettingsTemplate' task."
+            }
+            continue
+        }
+
+        if (!$outputFolder) {
+            # Use the CI job's own temporary folder when there is one. The import runs in the Deploy stage, so remove the files when the run ends.
+            $tempRoot = @($env:RUNNER_TEMP, $env:AGENT_TEMPDIRECTORY, [IO.Path]::GetTempPath()) | Where-Object { $_ } | Select-Object -First 1
+            $outputFolder = Join-Path $tempRoot "zf-deploy-pp-settings-$([guid]::NewGuid().ToString('n'))"
+            # Only the current user can read the values, on a shared agent too. The Windows temporary folder is already the user's own.
+            $null = $IsWindows ? [IO.Directory]::CreateDirectory($outputFolder) : [IO.Directory]::CreateDirectory($outputFolder, [IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+            Register-OnExitAction ({ Remove-Item -LiteralPath $outputFolder -Recurse -Force -ErrorAction Ignore }.GetNewClosure())
+        }
+        $mergeSettings = @{
+            TemplatePath = $import.SettingsTemplatePath
+            EnvironmentVariables = $solutionValues ? $solutionValues.EnvironmentVariables : @{}
+            ConnectionReferences = $solutionValues ? $solutionValues.ConnectionReferences : @{}
+            OutputPath = Join-Path $outputFolder "$($import.Name).json"
+        }
+        try {
+            $merged = Merge-DeploymentSettings @mergeSettings
+        }
+        catch {
+            # Describe a mistyped name as the settings file has it. Other errors come from the template, so report them as they are.
+            if ($_.FullyQualifiedErrorId -notlike 'UnknownDeploymentSettingsName*') { throw }
+            $section = $_.TargetObject.ParameterName -eq 'EnvironmentVariables' ? 'environmentVariables' : 'connectionReferences'
+            $names = $_.TargetObject.Names | ForEach-Object { "'$($import.Name).$section.$_'" } | Join-String -Separator ', '
+            throw "The deployment settings file '$settingsFile' has $names, which the solution's deployment settings template doesn't list. $($_.TargetObject.Known)"
+        }
+        $missing = @(
+            if ($merged.MissingEnvironmentVariables) { "the environment variables $($merged.MissingEnvironmentVariables | ForEach-Object { "'$_'" } | Join-String -Separator ', ')" }
+            if ($merged.MissingConnectionReferences) { "the connection references $($merged.MissingConnectionReferences | ForEach-Object { "'$_'" } | Join-String -Separator ', ')" }
+        )
+        if ($missing) {
+            Write-Warning "The solution '$($import.Name)' has no values for $($missing -join ' and '), $source. The import leaves them as they are in the environment."
+        }
+        if (($merged.EnvironmentVariables.Count + $merged.ConnectionReferences.Count) -gt 0) {
+            $import.SettingsFile = $merged.Path
+            Write-Build White "Wrote the deployment settings of the solution '$($import.Name)', with $($merged.EnvironmentVariables.Count) environment variable(s) and $($merged.ConnectionReferences.Count) connection reference(s), to '$($merged.Path)'"
+        }
+        else {
+            Remove-Item -LiteralPath $merged.Path -Force
+        }
+    }
+
     $script:PowerPlatformSolutionImports = @{
         EnvironmentUrl = $environmentUrl
         TimeoutMinutes = $timeout
+        SettingsFolder = $outputFolder
         Imports = $imports.ToArray()
     }
     Write-Build Green "Found the zip files of $($imports.Count) solution(s) in '$artifactsPath'"
@@ -82,6 +164,9 @@ task runSolutionImports -If { $script:PowerPlatformSolutionImports } connectAzur
             Environment = $script:DeploymentConfig.ppEnvironment
             AllowDestructive = $PowerPlatformAllowDestructive -eq $true
             WhatIfMode = $PowerPlatformWhatIf -eq $true
+        }
+        if ($import.SettingsFile) {
+            $splat.SettingsFile = $import.SettingsFile
         }
         $change = Import-DataverseSolution @splat
 

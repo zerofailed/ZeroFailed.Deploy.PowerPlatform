@@ -12,3 +12,6 @@ $PowerPlatformSolutionArtifactsPath = property ZF_DEPLOY_PP_SOLUTION_ARTIFACTS_P
 
 # Synopsis: The longest time to wait for each solution's import to finish, in minutes, from 1 to 1440. The default is 60.
 $PowerPlatformImportTimeoutMinutes = property ZF_DEPLOY_PP_IMPORT_TIMEOUT_MINUTES 60
+
+# Synopsis: The folder with the deployment settings files, one for each environment, called '<EnvironmentName>.json'. Each gives the values of the solutions' environment variables and connection references in that environment. A relative path is relative to the deployment script's folder. The default is 'deploymentSettings'.
+$PowerPlatformDeploymentSettingsPath = property ZF_DEPLOY_PP_DEPLOYMENT_SETTINGS_PATH "deploymentSettings"

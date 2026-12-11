@@ -5,7 +5,7 @@
 
 A [ZeroFailed](https://github.com/zerofailed/ZeroFailed) extension that provides deployment features for Microsoft Power Platform environments and Dataverse solutions.
 
-> **Status:** under development. So far, the extension checks the Power Platform settings in each environment's configuration, can sign the Power Platform CLI in, and has the what-if mode and the production safeguards that later tasks will use. It imports the solutions that ZeroFailed.Build.PowerPlatform packed, and reports the components that failed when an import fails. Deployment settings files are still to come. No version has been released.
+> **Status:** under development. So far, the extension checks the Power Platform settings in each environment's configuration, can sign the Power Platform CLI in, and has the what-if mode and the production safeguards that later tasks will use. It imports the solutions that ZeroFailed.Build.PowerPlatform packed, with each environment's values for their environment variables and connection references. It reports the components that failed when an import fails. No version has been released.
 
 ## Overview
 

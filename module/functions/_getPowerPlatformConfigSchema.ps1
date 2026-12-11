@@ -11,7 +11,7 @@ function _getPowerPlatformConfigSchema {
 
         The configuration can hold other top-level settings, such as 'azureTenantId', which other extensions read. The schema doesn't cover them.
 
-        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment'.
+        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment' and 'ppSolutions'.
     .EXAMPLE
         $schema = _getPowerPlatformConfigSchema
         $schema.ppEnvironment.Properties.type.AllowedValues
@@ -49,6 +49,11 @@ function _getPowerPlatformConfigSchema {
                 }
                 managed = @{ Type = 'Boolean' }
                 auditEnabled = @{ Type = 'Boolean' }
+                url = @{
+                    Type = 'String'
+                    Pattern = 'https://[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+/?'
+                    PatternDescription = 'the https URL of the environment, with no path, such as ''https://contoso-test.crm11.dynamics.com'''
+                }
                 isProduction = @{ Type = 'Boolean'; Default = $false }
                 adoptExisting = @{ Type = 'Boolean'; Default = $false }
             }
@@ -57,6 +62,12 @@ function _getPowerPlatformConfigSchema {
                     param ($environment)
                     if ($environment.type -eq 'Production' -and !$environment.isProduction) {
                         "'ppEnvironment.isProduction' must be true, because 'ppEnvironment.type' is 'Production'. The deployment's production safeguards depend on it."
+                    }
+                }
+                {
+                    param ($environment)
+                    if ($environment.url -and $environment.domain -and $environment.url -notlike "https://$($environment.domain).*") {
+                        "'ppEnvironment.url' must start with 'https://$($environment.domain).', because 'ppEnvironment.domain' is '$($environment.domain)'."
                     }
                 }
                 {
@@ -70,6 +81,22 @@ function _getPowerPlatformConfigSchema {
                     }
                 }
             )
+        }
+        ppSolutions = @{
+            Type = 'Array'
+            Items = @{
+                Type = 'Object'
+                Required = $true
+                Properties = @{
+                    name = @{ Type = 'String'; Required = $true }
+                    packageType = @{ Type = 'String'; AllowedValues = @('Managed', 'Unmanaged') }
+                    upgrade = @{ Type = 'Boolean'; Default = $true }
+                    skipLowerVersion = @{ Type = 'Boolean'; Default = $true }
+                    activatePlugins = @{ Type = 'Boolean'; Default = $true }
+                    publishChanges = @{ Type = 'Boolean' }
+                    forceOverwrite = @{ Type = 'Boolean'; Default = $false }
+                }
+            }
         }
     }
 }

@@ -16,6 +16,13 @@ BeforeAll {
         $script:result = _testConfigValue -Value $Environment -Schema $schema -Path 'ppEnvironment' -Errors $script:errors
     }
 
+    function Test-Solutions {
+        param ([object[]] $Solutions)
+        $script:errors = [System.Collections.Generic.List[string]]::new()
+        $schema = (_getPowerPlatformConfigSchema).ppSolutions
+        $script:result = _testConfigValue -Value $Solutions -Schema $schema -Path 'ppSolutions' -Errors $script:errors
+    }
+
     function New-Environment {
         @{
             displayName = 'Contoso Dev'
@@ -30,8 +37,8 @@ BeforeAll {
 
 Describe '_getPowerPlatformConfigSchema' {
 
-    It 'should cover only ppEnvironment so far' {
-        @((_getPowerPlatformConfigSchema).Keys) | Should -Be @('ppEnvironment')
+    It 'should cover only ppEnvironment and ppSolutions so far' {
+        @((_getPowerPlatformConfigSchema).Keys | Sort-Object) | Should -Be @('ppEnvironment', 'ppSolutions')
     }
 
     Context 'ppEnvironment' {
@@ -147,6 +154,56 @@ Describe '_getPowerPlatformConfigSchema' {
             $result.auditEnabled | Should -BeFalse
         }
 
+        Context 'url' {
+            It 'should accept the URL <Value>' -ForEach @(
+                @{ Value = 'https://contoso-dev.crm11.dynamics.com' }
+                @{ Value = 'https://contoso-dev.crm11.dynamics.com/' }
+                @{ Value = 'https://contoso-dev.crm.microsoftdynamics.us' }
+                @{ Value = 'https://Contoso-Dev.CRM11.dynamics.com' }
+            ) {
+                $environment = New-Environment
+                $environment.url = $Value
+
+                Test-Environment $environment
+
+                $errors | Should -BeNullOrEmpty
+                $result.url | Should -Be $Value
+            }
+
+            It 'should reject the URL <Value>' -ForEach @(
+                @{ Value = 'http://contoso-dev.crm11.dynamics.com' }
+                @{ Value = 'contoso-dev.crm11.dynamics.com' }
+                @{ Value = 'https://contoso-dev.crm11.dynamics.com/main.aspx' }
+                @{ Value = 'https://contoso-dev' }
+            ) {
+                $environment = New-Environment
+                $environment.url = $Value
+
+                Test-Environment $environment
+
+                $errors | Should -Be @("'ppEnvironment.url' is '$Value'. It must be the https URL of the environment, with no path, such as 'https://contoso-test.crm11.dynamics.com'.")
+            }
+
+            It "should reject a URL that doesn't match the domain" {
+                $environment = New-Environment
+                $environment.url = 'https://contoso-test.crm11.dynamics.com'
+
+                Test-Environment $environment
+
+                $errors | Should -Be @("'ppEnvironment.url' must start with 'https://contoso-dev.', because 'ppEnvironment.domain' is 'contoso-dev'.")
+            }
+
+            It "should reject a URL whose first part only starts with the domain" {
+                $environment = New-Environment
+                $environment.url = 'https://contoso-dev2.crm11.dynamics.com'
+
+                Test-Environment $environment
+
+                $errors | Should -HaveCount 1
+                $errors[0] | Should -BeLike "'ppEnvironment.url' must start with 'https://contoso-dev.'*"
+            }
+        }
+
         Context 'Production' {
             It 'should require isProduction for a production environment' {
                 $environment = New-Environment
@@ -206,6 +263,53 @@ Describe '_getPowerPlatformConfigSchema' {
                 $errors | Should -HaveCount 5
                 $errors[0] | Should -BeLike "'ppEnvironment.isProduction' must be true*"
             }
+        }
+    }
+
+    Context 'ppSolutions' {
+        It 'should accept a solution with only a name, and set the defaults' {
+            Test-Solutions @(@{ name = 'Contoso' })
+
+            $errors | Should -BeNullOrEmpty
+            $result | Should -HaveCount 1
+            $result[0].name | Should -Be 'Contoso'
+            $result[0].packageType | Should -BeNullOrEmpty
+            $result[0].upgrade | Should -BeTrue
+            $result[0].skipLowerVersion | Should -BeTrue
+            $result[0].activatePlugins | Should -BeTrue
+            $result[0].publishChanges | Should -BeNullOrEmpty
+            $result[0].forceOverwrite | Should -BeFalse
+        }
+
+        It 'should accept every setting, and convert true/false text from environment variables' {
+            Test-Solutions @(@{ name = 'Contoso'; packageType = 'unmanaged'; upgrade = 'false'; skipLowerVersion = 'no'; activatePlugins = '0'; publishChanges = 'yes'; forceOverwrite = 'on' })
+
+            $errors | Should -BeNullOrEmpty
+            $result[0].packageType | Should -BeExactly 'Unmanaged'
+            $result[0].upgrade | Should -BeFalse
+            $result[0].skipLowerVersion | Should -BeFalse
+            $result[0].activatePlugins | Should -BeFalse
+            $result[0].publishChanges | Should -BeTrue
+            $result[0].forceOverwrite | Should -BeTrue
+        }
+
+        It 'should require a name for each solution, and report its position' {
+            Test-Solutions @(@{ name = 'Contoso' }, @{ packageType = 'Managed' })
+
+            $errors | Should -Be @("'ppSolutions[1].name' is required.")
+        }
+
+        It 'should report an empty item' {
+            Test-Solutions @(@{ name = 'Contoso' }, $null)
+
+            $errors | Should -Be @("'ppSolutions[1]' is required.")
+        }
+
+        It 'should reject a package type of Both, and an unknown setting' {
+            Test-Solutions @(@{ name = 'Contoso'; packageType = 'Both'; overwrite = $true })
+
+            $errors | Should -HaveCount 2
+            $errors | Should -Contain "'ppSolutions[0].packageType' is 'Both'. It must be one of: Managed, Unmanaged."
         }
     }
 }

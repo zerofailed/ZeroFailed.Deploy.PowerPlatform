@@ -211,4 +211,43 @@ Describe '_readSolutionArtifact' {
 
         { _readSolutionArtifact -ArtifactsPath $artifactsPath -Name Contoso } | Should -Throw "*but its manifest says 'contoso_core' latest."
     }
+
+    It 'should return no settings template when the manifest lists none' {
+        New-Artifact -Manifest (New-Manifest) -Zips 'Contoso_1_2_0_0_Managed.zip'
+
+        $result = _readSolutionArtifact -ArtifactsPath $artifactsPath -Name Contoso
+
+        $result.SettingsTemplatePath | Should -BeNullOrEmpty
+    }
+
+    It 'should return the full path of the settings template' {
+        $manifest = New-Manifest
+        $manifest.deploymentSettingsTemplate = 'deploymentSettings.template.json'
+        New-Artifact -Manifest $manifest -Zips 'Contoso_1_2_0_0_Managed.zip'
+        Set-Content -Path (Join-Path $artifactsPath 'Contoso/deploymentSettings.template.json') -Value '{}'
+
+        $result = _readSolutionArtifact -ArtifactsPath $artifactsPath -Name Contoso
+
+        $result.SettingsTemplatePath | Should -Be (Convert-Path (Join-Path $artifactsPath 'Contoso/deploymentSettings.template.json'))
+    }
+
+    It 'should throw when the settings template is not a file name' {
+        $manifest = New-Manifest
+        $manifest.deploymentSettingsTemplate = @{ path = 'deploymentSettings.template.json' }
+        New-Artifact -Manifest $manifest -Zips 'Contoso_1_2_0_0_Managed.zip'
+
+        { _readSolutionArtifact -ArtifactsPath $artifactsPath -Name Contoso } | Should -Throw "The manifest '*manifest.json' isn't one that this extension can read. Its 'deploymentSettingsTemplate' must be a file name, or null."
+    }
+
+    It "should throw when the settings template is '<template>'" -ForEach @(
+        @{ Template = '../deploymentSettings.template.json'; Expected = "*gives the path '../deploymentSettings.template.json' for the deployment settings template. It must be a file name, with no folders*" }
+        @{ Template = ''; Expected = "*gives the path '' for the deployment settings template*" }
+        @{ Template = 'missing.json'; Expected = "The deployment settings template '*missing.json', which the manifest of the solution 'Contoso' lists, doesn't exist." }
+    ) {
+        $manifest = New-Manifest
+        $manifest.deploymentSettingsTemplate = $Template
+        New-Artifact -Manifest $manifest -Zips 'Contoso_1_2_0_0_Managed.zip'
+
+        { _readSolutionArtifact -ArtifactsPath $artifactsPath -Name Contoso } | Should -Throw $Expected
+    }
 }

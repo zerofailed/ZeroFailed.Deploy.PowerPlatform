@@ -16,6 +16,7 @@ function _readSolutionArtifact {
         - Version: the version from the zip file, as text.
         - PackageType: 'Managed' or 'Unmanaged'.
         - Path: the full path of the zip file.
+        - SettingsTemplatePath: the full path of the solution's deployment settings template, or $null when the manifest lists none.
     .PARAMETER ArtifactsPath
         The folder that holds a folder for each solution, such as '_packages/powerplatform'.
     .PARAMETER Name
@@ -103,11 +104,28 @@ function _readSolutionArtifact {
         throw "The zip file '$zipPath' doesn't hold a $($packageTypeName.ToLowerInvariant()) solution, but its manifest lists it as $packageTypeName."
     }
 
+    $templatePath = $null
+    $templateName = $manifest['deploymentSettingsTemplate']
+    if ($null -ne $templateName) {
+        if ($templateName -isnot [string]) {
+            throw "The manifest '$manifestPath' isn't one that this extension can read. Its 'deploymentSettingsTemplate' must be a file name, or null."
+        }
+        if (!(& $isPlainName $templateName)) {
+            throw "The manifest '$manifestPath' gives the path '$templateName' for the deployment settings template. It must be a file name, with no folders, because the template is next to the manifest."
+        }
+        $templatePath = Join-Path $folder $templateName
+        if (!(Test-Path -LiteralPath $templatePath -PathType Leaf)) {
+            throw "The deployment settings template '$templatePath', which the manifest of the solution '$Name' lists, doesn't exist."
+        }
+        $templatePath = Convert-Path -LiteralPath $templatePath
+    }
+
     return @{
         Name = $Name
         UniqueName = $zip.UniqueName
         Version = "$($zip.Version)"
         PackageType = $packageTypeName
         Path = Convert-Path -LiteralPath $zipPath
+        SettingsTemplatePath = $templatePath
     }
 }

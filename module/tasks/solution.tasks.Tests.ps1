@@ -29,9 +29,10 @@ BeforeAll {
     Set-Alias -Name property -Value Get-TestProperty -Scope Local
 
     function Write-Build { param ($Color, $Text) }
+    function Register-OnExitAction { param ([scriptblock] $Action) }
 
     # Make other functions available for mocking
-    function Import-DataverseSolution { param ($Path, $EnvironmentUrl, [switch] $Upgrade, [switch] $ForceOverwrite, [switch] $SkipLowerVersion, [switch] $ActivatePlugins, [switch] $PublishChanges, $TimeoutMinutes, $Environment, [switch] $AllowDestructive, [switch] $WhatIfMode) }
+    function Import-DataverseSolution { param ($Path, $EnvironmentUrl, [switch] $Upgrade, [switch] $ForceOverwrite, [switch] $SkipLowerVersion, [switch] $ActivatePlugins, [switch] $PublishChanges, $TimeoutMinutes, $Environment, [switch] $AllowDestructive, [switch] $WhatIfMode, $SettingsFile) }
     . (Join-Path $PSScriptRoot '../functions/_getPowerPlatformEnvironmentUrl.ps1')
     . (Join-Path $PSScriptRoot '../functions/_readSolutionArtifact.ps1')
     . (Join-Path $PSScriptRoot '../functions/_readSolutionZipManifest.ps1')
@@ -39,6 +40,8 @@ BeforeAll {
     . (Join-Path $PSScriptRoot '../functions/_testConfigValue.ps1')
     . (Join-Path $PSScriptRoot '../functions/_describeConfigValue.ps1')
     . (Join-Path $PSScriptRoot '../functions/_isConfigNumber.ps1')
+    . (Join-Path $PSScriptRoot '../functions/_readDeploymentSettingsValues.ps1')
+    . (Join-Path $PSScriptRoot '../functions/Merge-DeploymentSettings.ps1')
 
     # sut
     . $PSCommandPath.Replace('.Tests.ps1', '.ps1')
@@ -63,15 +66,19 @@ BeforeAll {
     }
 
     function New-Artifact {
-        param ([string] $Name, [string[]] $PackageTypes = @('Managed'))
+        param ([string] $Name, [string[]] $PackageTypes = @('Managed'), [object] $Template)
         $folder = Join-Path $TestDrive "artifacts/$Name"
         New-Item -ItemType Directory -Path $folder -Force | Out-Null
+        if ($null -ne $Template) {
+            $Template | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $folder 'deploymentSettings.template.json')
+        }
         @{
             schemaVersion = 1
             name = $Name
             uniqueName = "contoso_$($Name.ToLowerInvariant())"
             version = '1.2.0.0'
             packages = @($PackageTypes | ForEach-Object { @{ packageType = $_; path = "$($Name)_$_.zip" } })
+            deploymentSettingsTemplate = $null -ne $Template ? 'deploymentSettings.template.json' : $null
         } | ConvertTo-Json -Depth 5 | Set-Content -Path (Join-Path $folder 'manifest.json')
         foreach ($packageType in $PackageTypes) {
             New-SolutionZip -Path (Join-Path $folder "$($Name)_$packageType.zip") -UniqueName "contoso_$($Name.ToLowerInvariant())" -Managed ($packageType -eq 'Managed')
@@ -89,12 +96,28 @@ BeforeAll {
         param ([string] $Status)
         [pscustomobject]@{ Action = 'Create'; Target = 'solution'; Description = 'version 1.2.0.0, managed'; Status = $Status }
     }
+
+    # A template like the one that 'pac solution create-settings' writes, with one environment variable and one connection reference
+    function New-Template {
+        @{
+            EnvironmentVariables = @(@{ SchemaName = 'contoso_ApiUrl'; Value = '' })
+            ConnectionReferences = @(@{ LogicalName = 'contoso_dataverse'; ConnectionId = ''; ConnectorId = '/providers/Microsoft.PowerApps/apis/shared_commondataserviceforapps' })
+        }
+    }
+
+    function Set-SettingsFile {
+        param ([string] $Content, [string] $Name = 'test')
+        New-Item -ItemType Directory -Path (Join-Path $TestDrive 'settings') -Force | Out-Null
+        Set-Content -Path (Join-Path $TestDrive "settings/$Name.json") -Value $Content
+    }
 }
 
 Describe 'importSolutions' {
 
     BeforeEach {
-        Remove-Item -Path (Join-Path $TestDrive 'artifacts') -Recurse -Force -ErrorAction Ignore
+        Remove-Item -Path (Join-Path $TestDrive 'artifacts'), (Join-Path $TestDrive 'settings') -Recurse -Force -ErrorAction Ignore
+        $EnvironmentName = 'test'
+        $PowerPlatformDeploymentSettingsPath = Join-Path $TestDrive 'settings'
         $SkipImportSolutions = $false
         $PowerPlatformSolutionArtifactsPath = Join-Path $TestDrive 'artifacts'
         $PowerPlatformImportTimeoutMinutes = 60
@@ -149,18 +172,19 @@ Describe 'importSolutions' {
         }
 
         It 'should read the properties from their environment variables, and default them' -ForEach @(
-            @{ Variables = @{}; Skip = $false; Path = '_packages/powerplatform'; Timeout = 60 }
-            @{ Variables = @{ ZF_DEPLOY_PP_SKIP_IMPORT_SOLUTIONS = 'yes'; ZF_DEPLOY_PP_SOLUTION_ARTIFACTS_PATH = 'out'; ZF_DEPLOY_PP_IMPORT_TIMEOUT_MINUTES = '90' }; Skip = $true; Path = 'out'; Timeout = '90' }
+            @{ Variables = @{}; Skip = $false; Path = '_packages/powerplatform'; Timeout = 60; SettingsPath = 'deploymentSettings' }
+            @{ Variables = @{ ZF_DEPLOY_PP_SKIP_IMPORT_SOLUTIONS = 'yes'; ZF_DEPLOY_PP_SOLUTION_ARTIFACTS_PATH = 'out'; ZF_DEPLOY_PP_IMPORT_TIMEOUT_MINUTES = '90'; ZF_DEPLOY_PP_DEPLOYMENT_SETTINGS_PATH = 'values' }; Skip = $true; Path = 'out'; Timeout = '90'; SettingsPath = 'values' }
         ) {
             $script:environmentVariables = $Variables
             try {
-                Remove-Variable SkipImportSolutions, PowerPlatformSolutionArtifactsPath, PowerPlatformImportTimeoutMinutes
+                Remove-Variable SkipImportSolutions, PowerPlatformSolutionArtifactsPath, PowerPlatformImportTimeoutMinutes, PowerPlatformDeploymentSettingsPath
 
                 . (Join-Path $PSScriptRoot 'solution.properties.ps1')
 
                 $SkipImportSolutions | Should -Be $Skip
                 $PowerPlatformSolutionArtifactsPath | Should -Be $Path
                 $PowerPlatformImportTimeoutMinutes | Should -Be $Timeout
+                $PowerPlatformDeploymentSettingsPath | Should -Be $SettingsPath
             }
             finally {
                 $script:environmentVariables = @{}
@@ -289,6 +313,200 @@ Describe 'importSolutions' {
         }
     }
 
+    Context 'Deployment settings' {
+        BeforeEach {
+            Remove-Item -Path (Join-Path $TestDrive 'artifacts') -Recurse -Force
+            New-Artifact Core -Template (New-Template)
+            Mock Write-Warning {}
+            $script:exitActions = [System.Collections.Generic.List[scriptblock]]::new()
+            Mock Register-OnExitAction { $script:exitActions.Add($Action) }
+        }
+
+        AfterEach {
+            # Run the clean-up that the task registered, as the end of the run would
+            $script:exitActions | ForEach-Object { & $_ }
+        }
+
+        It 'should not write deployment settings when the build made no template' {
+            Remove-Item -Path (Join-Path $TestDrive 'artifacts') -Recurse -Force
+            New-Artifact Core
+            Set-SettingsFile '{ "Core": {} }'
+
+            & $checkAction
+
+            $script:PowerPlatformSolutionImports.Imports[0].SettingsFile | Should -BeNullOrEmpty
+            Should -Invoke Write-Warning -Times 0
+        }
+
+        It "should fill in the template with the environment's values" {
+            Set-SettingsFile '{ "core": { "environmentVariables": { "CONTOSO_APIURL": "https://api.example.com" }, "connectionReferences": { "contoso_dataverse": "abc123" } } }'
+
+            & $checkAction
+
+            $settingsFile = $script:PowerPlatformSolutionImports.Imports[0].SettingsFile
+            $settingsFile | Should -BeLike '*zf-deploy-pp-settings-*Core.json'
+            $settings = Get-Content -Raw $settingsFile | ConvertFrom-Json
+            $settings.EnvironmentVariables.SchemaName | Should -BeExactly 'contoso_ApiUrl'
+            $settings.EnvironmentVariables.Value | Should -Be 'https://api.example.com'
+            $settings.ConnectionReferences.ConnectionId | Should -Be 'abc123'
+            Should -Invoke Write-Warning -Times 0
+        }
+
+        It 'should warn about the items without a value, and pass the ones with a value' {
+            Set-SettingsFile '{ "Core": { "connectionReferences": { "contoso_dataverse": "abc123" } } }'
+
+            & $checkAction
+
+            $script:PowerPlatformSolutionImports.Imports[0].SettingsFile | Should -Not -BeNullOrEmpty
+            Should -Invoke Write-Warning -Times 1 -ParameterFilter {
+                $Message -like "The solution 'Core' has no values for the environment variables 'contoso_ApiUrl', in '*test.json'. The import leaves them as they are in the environment."
+            }
+        }
+
+        It 'should warn, and pass no settings, when <description>' -ForEach @(
+            @{ Description = 'there is no file for the environment'; TargetName = 'test'; Expected = "*because there's no deployment settings file at '*test.json'.*" }
+            @{ Description = 'there is no environment name'; TargetName = ''; Expected = "*because there's no deployment settings file: 'EnvironmentName' or 'PowerPlatformDeploymentSettingsPath' is empty.*" }
+        ) {
+            $EnvironmentName = $TargetName
+            $script:warnings = [System.Collections.Generic.List[string]]::new()
+            Mock Write-Warning { $script:warnings.Add($Message) }
+
+            & $checkAction
+
+            $script:PowerPlatformSolutionImports.Imports[0].SettingsFile | Should -BeNullOrEmpty
+            $script:warnings | Should -HaveCount 1
+            $script:warnings[0] | Should -BeLike "The solution 'Core' has no values for the environment variables 'contoso_ApiUrl' and the connection references 'contoso_dataverse', $Expected"
+        }
+
+        It 'should remove the temporary folder when the run ends' {
+            Set-SettingsFile '{ "Core": { "environmentVariables": { "contoso_ApiUrl": "https://api.example.com" } } }'
+
+            & $checkAction
+
+            $folder = Split-Path $script:PowerPlatformSolutionImports.Imports[0].SettingsFile -Parent
+            $folder | Should -Be $script:PowerPlatformSolutionImports.SettingsFolder
+            Test-Path $folder | Should -BeTrue
+            $script:exitActions | Should -HaveCount 1
+            & $script:exitActions[0]
+            Test-Path $folder | Should -BeFalse
+        }
+
+        It 'should not keep a file for a solution without values' {
+            & $checkAction
+
+            $folder = $script:PowerPlatformSolutionImports.SettingsFolder
+            $folder | Should -BeLike '*zf-deploy-pp-settings-*'
+            Get-ChildItem -LiteralPath $folder | Should -BeNullOrEmpty
+        }
+
+        It 'should find the file for the environment in another case' {
+            Set-SettingsFile '{ "Core": { "environmentVariables": { "contoso_ApiUrl": "https://api.example.com" } } }' -Name 'TEST'
+
+            & $checkAction
+
+            $script:PowerPlatformSolutionImports.Imports[0].SettingsFile | Should -Not -BeNullOrEmpty
+        }
+
+        It 'should throw when there are files for the environment in two cases, even when one has the exact case' -Skip:$IsWindows -ForEach @(
+            @{ Names = @('TEST', 'Test'); Expected = 'TEST.json, Test.json' }
+            @{ Names = @('test', 'Test'); Expected = 'Test.json, test.json' }
+        ) {
+            $Names | ForEach-Object { Set-SettingsFile '{}' -Name $_ }
+
+            { & $checkAction } | Should -Throw "The folder '*settings' has more than one deployment settings file for the environment 'test': $Expected. Keep one of them."
+        }
+
+        It 'should use the CI job temporary folder, readable only by the current user' {
+            $runnerTemp = Join-Path $TestDrive 'runner-temp'
+            New-Item -ItemType Directory -Path $runnerTemp | Out-Null
+            $previous = $env:RUNNER_TEMP
+            $env:RUNNER_TEMP = $runnerTemp
+            try {
+                & $checkAction
+            }
+            finally {
+                $env:RUNNER_TEMP = $previous
+            }
+
+            $folder = $script:PowerPlatformSolutionImports.SettingsFolder
+            $folder | Should -BeLike (Join-Path $runnerTemp 'zf-deploy-pp-settings-*')
+            if (!$IsWindows) {
+                (Get-Item $folder).UnixFileMode | Should -Be ([IO.UnixFileMode]'UserRead, UserWrite, UserExecute')
+            }
+        }
+
+        It 'should name a mistyped connection reference as the file has it' {
+            Set-SettingsFile '{ "Core": { "connectionReferences": { "contoso_typo": "abc", "contoso_other": "def" } } }'
+
+            { & $checkAction } | Should -Throw "The deployment settings file '*test.json' has 'Core.connectionReferences.contoso_other', 'Core.connectionReferences.contoso_typo', which the solution's deployment settings template doesn't list. It lists: contoso_dataverse."
+        }
+
+        It 'should report a broken template as it is, even when the file has values for the solution' {
+            Set-SettingsFile '{ "Core": {} }'
+            Set-Content -Path (Join-Path $TestDrive 'artifacts/Core/deploymentSettings.template.json') -Value '{ nope'
+
+            { & $checkAction } | Should -Throw "The deployment settings template '*' isn't valid JSON.*"
+        }
+
+        It 'should not warn when the template lists nothing' {
+            Remove-Item -Path (Join-Path $TestDrive 'artifacts') -Recurse -Force
+            New-Artifact Core -Template @{ EnvironmentVariables = @(); ConnectionReferences = @() }
+
+            & $checkAction
+
+            $script:PowerPlatformSolutionImports.Imports[0].SettingsFile | Should -BeNullOrEmpty
+            Should -Invoke Write-Warning -Times 0
+        }
+
+        It 'should find a relative settings folder in the deployment script folder' {
+            $here = $TestDrive
+            $PowerPlatformDeploymentSettingsPath = 'settings'
+            Set-SettingsFile '{ "Core": { "environmentVariables": { "contoso_ApiUrl": "https://api.example.com" } } }'
+
+            & $checkAction
+
+            $script:PowerPlatformSolutionImports.Imports[0].SettingsFile | Should -Not -BeNullOrEmpty
+        }
+
+        It 'should throw when the file has values for a solution that ppSolutions does not list' {
+            Set-SettingsFile '{ "Core": {}, "Other": {}, "Another": {} }'
+
+            { & $checkAction } | Should -Throw "The deployment settings file '*test.json' has values for 'Another', 'Other', which 'ppSolutions' doesn't list."
+            $script:PowerPlatformSolutionImports | Should -BeNullOrEmpty
+        }
+
+        It 'should throw when the file has values for a solution with no template' {
+            Remove-Item -Path (Join-Path $TestDrive 'artifacts') -Recurse -Force
+            New-Artifact Core
+            Set-SettingsFile '{ "Core": { "environmentVariables": { "contoso_ApiUrl": "https://api.example.com" } } }'
+
+            { & $checkAction } | Should -Throw "The deployment settings file '*test.json' has values for the solution 'Core', but the build didn't create a deployment settings template for it.*"
+        }
+
+        It 'should throw when the file names an item that the template does not list' {
+            Set-SettingsFile '{ "Core": { "environmentVariables": { "contoso_Typo": "x" } } }'
+
+            { & $checkAction } | Should -Throw "The deployment settings file '*test.json' has 'Core.environmentVariables.contoso_Typo', which the solution's deployment settings template doesn't list. It lists: contoso_ApiUrl."
+            $script:PowerPlatformSolutionImports | Should -BeNullOrEmpty
+        }
+
+        It 'should throw when the file has problems' {
+            Set-SettingsFile '{ "Core": { "environmentVariables": { "contoso_ApiUrl": 5 } } }'
+
+            { & $checkAction } | Should -Throw "The deployment settings file '*test.json' has problems:*"
+        }
+
+        It 'should pass the settings file to the import' {
+            Set-SettingsFile '{ "Core": { "environmentVariables": { "contoso_ApiUrl": "https://api.example.com" } } }'
+            & $checkAction
+            $settingsFile = $script:PowerPlatformSolutionImports.Imports[0].SettingsFile
+
+            & $importAction
+
+            Should -Invoke Import-DataverseSolution -Exactly -Times 1 -ParameterFilter { $SettingsFile -eq $settingsFile }
+        }
+    }
+
     Context 'Importing' {
         BeforeEach {
             & $checkAction
@@ -303,7 +521,7 @@ Describe 'importSolutions' {
                 $Upgrade -and !$ForceOverwrite -and $SkipLowerVersion -and $ActivatePlugins -and !$PublishChanges -and
                 $TimeoutMinutes -eq 60 -and
                 $Environment.domain -eq 'contoso-test' -and
-                !$AllowDestructive -and !$WhatIfMode
+                !$AllowDestructive -and !$WhatIfMode -and !$SettingsFile
             }
             $PowerPlatformChanges.Count | Should -Be 1
             $PowerPlatformChanges[0].Status | Should -Be 'Changed'

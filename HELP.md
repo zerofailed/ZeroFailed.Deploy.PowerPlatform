@@ -211,6 +211,35 @@ Each time it runs, the task deletes the profile and signs in again. The profile 
 | ---------------------- | ----------- |
 | `connectPowerPlatform` | Signs `pac` in with the configured mode, after `ensurePacCli` and `readConfiguration`. Runs only as a dependency of a task that runs `pac`. |
 
+## Environments
+
+`Assert-PowerPlatformEnvironment` makes sure that the environment in [`ppEnvironment`](#ppenvironment) exists, with the settings in the configuration. No task calls it yet. A later release adds a task that calls it in the `Provision` stage.
+
+The function finds the environment by its domain, through the [Power Platform API](https://learn.microsoft.com/rest/api/power-platform/). The domain is the first part of the environment's URL, such as `contoso-test` in `https://contoso-test.crm11.dynamics.com`. The API lists only the environments that the deployment's identity can see.
+
+When the environment doesn't exist, the function creates it with `pac admin create`, and waits for it. Then it waits up to 10 minutes for the Power Platform API to list the new environment. It checks the new environment's settings too. It never creates an environment when `adoptExisting` is true.
+
+If another environment already uses the domain, `pac` adds a number to the domain, such as `contoso-test1`. The function then stops with an error that names the new environment. Before it creates an environment, it also looks for such a numbered environment with the configured display name and type. If it finds one, it stops, so that a second run doesn't create another copy.
+
+When the environment exists, the function compares the settings that the configuration gives:
+
+| Setting | Where the function reads it | When it differs |
+| ------- | --------------------------- | --------------- |
+| `type` | The Power Platform API | Error. With `adoptExisting`, a change in the list that the deployment left as it is. |
+| `region` | The Power Platform API. The region matches the environment's geography (`geo`) or its Azure region (`azureRegion`). | Error. With `adoptExisting`, a change in the list that the deployment left as it is. |
+| `language` | The environment's `organization` record, through the Dataverse Web API | Error. With `adoptExisting`, a change in the list that the deployment left as it is. |
+| `currency` | The environment's base currency, through the Dataverse Web API | Error. With `adoptExisting`, a change in the list that the deployment left as it is. |
+| `displayName` | The Power Platform API | A change in the list that the deployment left as it is. The Power Platform API can't rename an environment. |
+| `url` | The Power Platform API | Error, even with `adoptExisting`. |
+
+The deployment can't change the type, region, language or currency of an environment. So an error lists every difference. Correct the configuration, or set `adoptExisting` to true to use the environment as it is. In what-if mode, the function writes a warning instead. It lists each difference as a change that a real run would stop at.
+
+### Functions
+
+| Name | Description |
+| ---- | ----------- |
+| [`Assert-PowerPlatformEnvironment`](docs/functions/Assert-PowerPlatformEnvironment.md) | Makes sure that a Power Platform environment exists, with the type, region, language and currency in the configuration. |
+
 ## Solution import
 
 The `importSolutions` task imports the solutions in [`ppSolutions`](#ppsolutions), in the order of the list. It reads them from the folder in which [ZeroFailed.Build.PowerPlatform](https://github.com/zerofailed/ZeroFailed.Build.PowerPlatform) packed them. It imports in the `Deploy` stage. When the configuration has no `ppSolutions` list, it does nothing, and doesn't sign `pac` in.

@@ -11,7 +11,7 @@ function _getPowerPlatformConfigSchema {
 
         The configuration can hold other top-level settings, such as 'azureTenantId', which other extensions read. The schema doesn't cover them.
 
-        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment' and 'ppSolutions'.
+        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment', 'ppBillingPolicy' and 'ppSolutions'.
     .EXAMPLE
         $schema = _getPowerPlatformConfigSchema
         $schema.ppEnvironment.Properties.type.AllowedValues
@@ -81,6 +81,31 @@ function _getPowerPlatformConfigSchema {
                     }
                 }
             )
+        }
+        ppBillingPolicy = @{
+            Type = 'Object'
+            Properties = @{
+                # The Power Platform API finds a billing policy only by its ID, so the deployment uses the name to find it
+                name = @{ Type = 'String'; Required = $true }
+                location = @{
+                    Type = 'String'
+                    Required = $true
+                    Pattern = '[a-z]+'
+                    PatternDescription = 'a region name in lowercase letters, such as ''unitedstates'', ''europe'' or ''unitedkingdom'''
+                }
+                # When it's not set, the deployment uses 'azureSubscriptionId' from the configuration
+                subscriptionId = @{
+                    Type = 'String'
+                    Pattern = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+                    PatternDescription = 'an Azure subscription ID, such as ''00000000-0000-0000-0000-000000000000'''
+                }
+                resourceGroup = @{
+                    Type = 'String'
+                    Required = $true
+                    Pattern = '[-\w._()]{0,89}[-\w_()]'
+                    PatternDescription = 'an Azure resource group name: 1 to 90 letters, digits, underscores, hyphens, full stops and brackets, not ending with a full stop'
+                }
+            }
         }
         ppSolutions = @{
             Type = 'Array'

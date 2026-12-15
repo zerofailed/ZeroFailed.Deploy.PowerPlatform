@@ -59,6 +59,31 @@ The Power Platform environment to deploy to. The `ensurePowerPlatformEnvironment
 | `isProduction`  | True/false   | `$false`   | Whether the environment is a production environment. The deployment's safeguards for production depend on it. It must be true when `type` is `Production`. |
 | `adoptExisting` | True/false   | `$false`   | When true, the deployment uses an environment that already exists, and never creates it or changes its type, region or language. |
 
+### ppBillingPolicy
+
+The pay-as-you-go billing policy that pays for the environment in `ppEnvironment`. The `ensurePowerPlatformBillingPolicy` task creates it, or checks it, and links the environment to it. When the configuration has no `ppBillingPolicy`, the deployment doesn't change the environment's billing.
+
+```powershell
+# config/common.ps1
+@{
+    azureSubscriptionId = '00000000-0000-0000-0000-000000000000'
+    ppBillingPolicy = @{
+        name = 'Contoso pay-as-you-go'
+        location = 'unitedkingdom'
+        resourceGroup = 'contoso-billing'
+    }
+}
+```
+
+| Name             | Type | Default | Description |
+| ---------------- | ---- | ------- | ----------- |
+| `name`           | Text |         | Required. The name of the billing policy. The deployment finds the policy by its name, ignoring case. |
+| `location`       | Text |         | Required. The region of the policy, in lowercase letters, such as `unitedstates`, `europe` or `unitedkingdom`. |
+| `subscriptionId` | Text |         | The ID of the Azure subscription that pays for the environments. When it's not set, the deployment uses `azureSubscriptionId` from the configuration. |
+| `resourceGroup`  | Text |         | Required. The Azure resource group in which Azure keeps the policy's Power Platform account resource. The resource group must exist. |
+
+Several environments can share one billing policy. Put `ppBillingPolicy` in `config/common.ps1` to use one policy for every environment. Run the first deployment, which creates the policy, on its own. Two deployments that start at the same time can each create a policy with the name. Every later run then stops, because it can't tell which policy to use.
+
 ### ppSolutions
 
 The solutions that the `importSolutions` task imports, in the order of the list. Put a solution before the solutions that depend on it. Each `name` is the name of a solution in the build. It's also the name of the solution's folder in the build's artefacts.
@@ -265,6 +290,49 @@ So when a deployment skips the `Provision` stage, or sets `SkipEnsurePowerPlatfo
 | Name | Description |
 | ---- | ----------- |
 | [`Assert-PowerPlatformEnvironment`](docs/functions/Assert-PowerPlatformEnvironment.md) | Makes sure that a Power Platform environment exists, with the type, region, language and currency in the configuration. |
+
+## Billing policy
+
+The `ensurePowerPlatformBillingPolicy` task makes sure that the pay-as-you-go billing policy in [`ppBillingPolicy`](#ppbillingpolicy) exists and is enabled. Then it links the environment in `ppEnvironment` to the policy, so that the policy's Azure subscription pays for the environment. It runs in the `Provision` stage. When the configuration has no `ppBillingPolicy`, it does nothing, and doesn't sign in.
+
+The task depends on `ensurePowerPlatformEnvironment`, so the environment exists before the task links it. It finds the environment as [Finding the environment](#finding-the-environment) describes. In the `Init` stage, before `connectAzure` signs in, the `checkPowerPlatformBillingPolicy` task checks the `ppBillingPolicy` settings. It also checks that the environment is a production or sandbox environment, because only these can use pay-as-you-go billing.
+
+`Assert-PowerPlatformBillingPolicy` finds the policy by its name, through the [Power Platform API](https://learn.microsoft.com/rest/api/power-platform/licensing/billing-policy). When there's no policy with the name, it creates one. Azure then has a Power Platform account resource, with the policy's name, in the resource group. Before it creates or enables a policy, the function checks that no other policy has the environment. So it doesn't change a policy that it can't use. When the policy exists, the function compares it with the configuration:
+
+| Setting | When it differs |
+| ------- | --------------- |
+| `location`, `subscriptionId`, `resourceGroup` | Error. The Power Platform API can't change these after it creates a policy. |
+| Status | A disabled policy is enabled. |
+
+`Assert-PowerPlatformBillingPolicyLink` then adds the environment to the policy, if the policy doesn't have it. When another policy has the environment, the function stops with an error. Moving the environment would change which Azure subscription pays for it. Remove the environment from the other policy yourself, or use that policy in the configuration. The deployment never removes an environment from a policy.
+
+In what-if mode, the functions don't change anything. They write a warning for each error, and list it as a change that a real run would stop at.
+
+The deployment's identity needs these permissions:
+
+- In Power Platform, a role that can create billing policies and link environments to them, such as Power Platform administrator.
+- In Azure, permission to create resources in the resource group, and to register resource providers in the subscription. Microsoft's setup guide says that an owner or contributor of the subscription usually has these permissions.
+
+### Properties
+
+| Name                                   | Default Value | ENV Override                              | Description |
+| -------------------------------------- | ------------- | ----------------------------------------- | ----------- |
+| `SkipEnsurePowerPlatformBillingPolicy` | $false        | `ZF_DEPLOY_PP_SKIP_ENSURE_BILLING_POLICY` | When true, the `ensurePowerPlatformBillingPolicy` task doesn't check or create the billing policy, or link the environment to it. |
+
+### Tasks
+
+| Name                                  | Description |
+| ------------------------------------- | ----------- |
+| `ensurePowerPlatformBillingPolicy`    | Makes sure that the billing policy in `ppBillingPolicy` exists and is enabled, and that the environment is linked to it. Runs in the `Provision` stage. |
+| `checkPowerPlatformBillingPolicy`     | Checks the `ppBillingPolicy` settings. Runs in the `Init` stage, before `connectAzure` signs in. |
+| `runEnsurePowerPlatformBillingPolicy` | Signs in with `connectAzure`, and calls `Assert-PowerPlatformBillingPolicy` and `Assert-PowerPlatformBillingPolicyLink`. Runs as part of `ensurePowerPlatformBillingPolicy`, and only when the configuration has `ppBillingPolicy`. |
+
+### Functions
+
+| Name | Description |
+| ---- | ----------- |
+| [`Assert-PowerPlatformBillingPolicy`](docs/functions/Assert-PowerPlatformBillingPolicy.md) | Makes sure that a pay-as-you-go billing policy exists, with the location, Azure subscription and resource group in the configuration, and that it's enabled. |
+| [`Assert-PowerPlatformBillingPolicyLink`](docs/functions/Assert-PowerPlatformBillingPolicyLink.md) | Makes sure that an environment is linked to a pay-as-you-go billing policy. |
 
 ## Solution import
 

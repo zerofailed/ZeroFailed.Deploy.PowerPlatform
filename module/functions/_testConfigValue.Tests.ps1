@@ -306,6 +306,22 @@ Describe '_testConfigValue' {
     }
 
     Context 'Arrays' {
+        It 'should run the rules on the normal form of the list' {
+            $listSchema = @{ Type = 'Array'; Items = @{ Type = 'Integer' }; Rules = @({ param ($list) "the list has $($list.Count) items, and the first is $($list[0].GetType().Name)" }) }
+
+            Test-Value -Value @('1') -Schema $listSchema -Path 'list'
+
+            $errors | Should -Be @('the list has 1 items, and the first is Int32')
+        }
+
+        It 'should not run the rules when an item has an error' {
+            $listSchema = @{ Type = 'Array'; Items = @{ Type = 'Integer' }; Rules = @({ param ($list) 'rule ran' }) }
+
+            Test-Value -Value @('1', 'x') -Schema $listSchema -Path 'list'
+
+            $errors | Should -Be @("'list[1]' must be a whole number, but it's the text 'x'.")
+        }
+
         It 'should check each item, and give its index in the path' {
             Test-Value -Value @('1', 'x', 3) -Schema @{ Type = 'Array'; Items = @{ Type = 'Integer' } } -Path 'list'
 

@@ -23,6 +23,13 @@ BeforeAll {
         $script:result = _testConfigValue -Value $Solutions -Schema $schema -Path 'ppSolutions' -Errors $script:errors
     }
 
+    function Test-List {
+        param ([string] $Name, [object[]] $Items)
+        $script:errors = [System.Collections.Generic.List[string]]::new()
+        $schema = (_getPowerPlatformConfigSchema)[$Name]
+        $script:result = _testConfigValue -Value $Items -Schema $schema -Path $Name -Errors $script:errors
+    }
+
     function Test-BillingPolicy {
         param ([hashtable] $Policy)
         $script:errors = [System.Collections.Generic.List[string]]::new()
@@ -48,8 +55,8 @@ BeforeAll {
 
 Describe '_getPowerPlatformConfigSchema' {
 
-    It 'should cover only ppEnvironment, ppBillingPolicy and ppSolutions so far' {
-        @((_getPowerPlatformConfigSchema).Keys | Sort-Object) | Should -Be @('ppBillingPolicy', 'ppEnvironment', 'ppSolutions')
+    It 'should cover ppEnvironment, ppBillingPolicy, ppSolutions, entraGroups and dataverseTeams' {
+        @((_getPowerPlatformConfigSchema).Keys | Sort-Object) | Should -Be @('dataverseTeams', 'entraGroups', 'ppBillingPolicy', 'ppEnvironment', 'ppSolutions')
     }
 
     Context 'ppEnvironment' {
@@ -456,6 +463,77 @@ Describe '_getPowerPlatformConfigSchema' {
 
             $errors | Should -HaveCount 2
             $errors | Should -Contain "'ppSolutions[0].packageType' is 'Both'. It must be one of: Managed, Unmanaged."
+        }
+    }
+
+    Context 'entraGroups' {
+        It 'should accept a group with a name, a description and a mail nickname' {
+            Test-List entraGroups @(@{ name = 'Contoso makers'; description = 'Makers'; mailNickname = 'contoso_makers-1' }, @{ name = 'Contoso stewards' })
+
+            $errors | Should -BeNullOrEmpty
+            $result | Should -HaveCount 2
+        }
+
+        It 'should reject a group without a name, and a mail nickname with <description>' -ForEach @(
+            @{ Description = 'a full stop'; Nickname = 'contoso.makers' }
+            @{ Description = 'a space'; Nickname = 'contoso makers' }
+            @{ Description = '65 characters'; Nickname = ('a' * 65) }
+        ) {
+            Test-List entraGroups @(@{ name = 'Contoso makers'; mailNickname = $nickname }, @{ description = 'x' })
+
+            $errors | Should -HaveCount 2
+            $errors | Should -Contain "'entraGroups[1].name' is required."
+            $errors | Where-Object { $_ -like "'entraGroups``[0``].mailNickname'*1 to 64 letters, digits, hyphens and underscores*" } | Should -HaveCount 1
+        }
+
+        It 'should reject two groups with the same name, ignoring case and spaces' {
+            Test-List entraGroups @(@{ name = 'Contoso makers' }, @{ name = ' contoso MAKERS' })
+
+            $errors | Should -Be @("'entraGroups' has 2 groups named 'Contoso makers'. Each group must have a name that no other group in the list has.")
+        }
+    }
+
+    Context 'dataverseTeams' {
+        It 'should accept a team, and set the membership type to Members' {
+            Test-List dataverseTeams @(@{ name = 'Makers'; entraGroup = 'Contoso makers'; roles = @('Environment Maker', 'Basic User') })
+
+            $errors | Should -BeNullOrEmpty
+            $result[0].membershipType | Should -BeExactly 'Members'
+            $result[0].roles | Should -Be @('Environment Maker', 'Basic User')
+        }
+
+        It 'should accept a team without roles, and with an empty list of roles' {
+            Test-List dataverseTeams @(@{ name = 'A'; entraGroup = 'G' }, @{ name = 'B'; entraGroup = 'G'; membershipType = 'owners'; roles = @() })
+
+            $errors | Should -BeNullOrEmpty
+            $result[0].roles | Should -BeNullOrEmpty
+            $result[1].membershipType | Should -BeExactly 'Owners'
+            , $result[1].roles | Should -BeOfType [object[]]
+        }
+
+        It 'should reject a team without a name or group, an unknown membership type and a blank role' {
+            Test-List dataverseTeams @(@{ membershipType = 'Everyone'; roles = @('') })
+
+            $errors | Should -Contain "'dataverseTeams[0].name' is required."
+            $errors | Should -Contain "'dataverseTeams[0].entraGroup' is required."
+            $errors | Should -Contain "'dataverseTeams[0].membershipType' is 'Everyone'. It must be one of: Members, Owners, Guests, MembersAndGuests."
+            $errors | Should -Contain "'dataverseTeams[0].roles[0]' is required."
+        }
+
+        It 'should reject two teams with the same name' {
+            Test-List dataverseTeams @(@{ name = 'Makers'; entraGroup = 'A' }, @{ name = 'makers'; entraGroup = 'B' })
+
+            $errors | Should -Be @("'dataverseTeams' has 2 teams named 'Makers'. Each team must have a name that no other team in the list has.")
+        }
+
+        It 'should reject two teams for the same group and membership type, but accept two membership types' {
+            Test-List dataverseTeams @(
+                @{ name = 'A'; entraGroup = 'Contoso makers' }
+                @{ name = 'B'; entraGroup = 'contoso makers'; membershipType = 'Members' }
+                @{ name = 'C'; entraGroup = 'Contoso makers'; membershipType = 'Owners' }
+            )
+
+            $errors | Should -Be @("'dataverseTeams' has 2 teams for the group 'Contoso makers' with the membership type 'Members'. A group can have only one team for each membership type.")
         }
     }
 }

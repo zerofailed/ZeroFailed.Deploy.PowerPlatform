@@ -16,7 +16,7 @@ function _getPowerPlatformChangeSummary {
           Left unchanged: would update environment 'contoso-test' (region 'europe' to 'unitedkingdom')
         ```
 
-        A change that a real run would stop at, because 'PowerPlatformAllowDestructive' isn't true, has its own count and the prefix 'A real run would stop here, unless 'PowerPlatformAllowDestructive' is true:'.
+        A change that a real run would stop at has its own count and the prefix 'A real run would stop here (see the warnings for why):'. A real run stops for several reasons, such as an operation that needs 'PowerPlatformAllowDestructive', or a setting that the deployment can't change, so the warning that the run wrote at that change gives the reason.
 
         The records come from _newPowerPlatformChange. An item of -Changes can also be an array of records, or $null, as when a task adds the whole output of a function to the list with Add. When there are no records, the function returns one line that says so.
     .PARAMETER Changes
@@ -51,7 +51,7 @@ function _getPowerPlatformChangeSummary {
             'Changed' { "$($pastTense[$change.Action]) $($change.Target)" }
             'WouldChange' { "What if: would $verb $($change.Target)" }
             'NotChanged' { "Left unchanged: would $verb $($change.Target)" }
-            'WouldStop' { "A real run would stop here, unless 'PowerPlatformAllowDestructive' is true: would $verb $($change.Target)" }
+            'WouldStop' { "A real run would stop here (see the warnings for why): would $verb $($change.Target)" }
             default { throw "The change to $($change.Target) has the status '$($change.Status)', which isn't one that _newPowerPlatformChange gives." }
         }
         if ($change.Description) { $text += " ($($change.Description))" }

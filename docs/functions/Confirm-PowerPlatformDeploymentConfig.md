@@ -4,7 +4,7 @@ external help file: ZeroFailed.Deploy.PowerPlatform-Help.xml
 HelpUri: https://github.com/zerofailed/ZeroFailed.Deploy.PowerPlatform/blob/main/HELP.md
 Locale: en-US
 Module Name: ZeroFailed.Deploy.PowerPlatform
-ms.date: 12/09/2026
+ms.date: 12/15/2026
 PlatyPS schema version: 2024-05-01
 title: Confirm-PowerPlatformDeploymentConfig
 ---
@@ -34,7 +34,7 @@ The function doesn't check the other top-level settings, such as 'azureTenantId'
 
 A setting that the schema doesn't know inside a Power Platform setting is an error, because it's probably a typing mistake.
 For example, 'ppEnvironment.isProdution' would otherwise leave 'isProduction' false without notice.
-For the same reason, a top-level name that starts with 'pp' but isn't in the schema, such as 'ppEnviroment', is an error.
+For the same reason, a top-level name that starts with 'pp', 'entraGroup' or 'dataverseTeam' but isn't in the schema, such as 'ppEnviroment' or 'dataverseTeam', is an error.
 
 The function returns a copy of the configuration.
 In the copy, each Power Platform setting is in its normal form:

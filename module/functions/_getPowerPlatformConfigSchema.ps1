@@ -11,7 +11,7 @@ function _getPowerPlatformConfigSchema {
 
         The configuration can hold other top-level settings, such as 'azureTenantId', which other extensions read. The schema doesn't cover them.
 
-        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment', 'ppBillingPolicy' and 'ppSolutions'.
+        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment', 'ppBillingPolicy', 'ppSolutions', 'entraGroups' and 'dataverseTeams'.
     .EXAMPLE
         $schema = _getPowerPlatformConfigSchema
         $schema.ppEnvironment.Properties.type.AllowedValues
@@ -137,6 +137,63 @@ function _getPowerPlatformConfigSchema {
                     forceOverwrite = @{ Type = 'Boolean'; Default = $false }
                 }
             }
+        }
+        entraGroups = @{
+            Type = 'Array'
+            Items = @{
+                Type = 'Object'
+                Required = $true
+                Properties = @{
+                    # Display names aren't unique in Entra ID, so the deployment stops when it finds more than one group with the name
+                    name = @{ Type = 'String'; Required = $true; MaxLength = 256 }
+                    description = @{ Type = 'String'; MaxLength = 1024 }
+                    # Microsoft Graph needs a mail nickname, even for a group that isn't mail-enabled. The deployment makes one from the name when it's not set.
+                    mailNickname = @{
+                        Type = 'String'
+                        Pattern = '[A-Za-z0-9_-]{1,64}'
+                        PatternDescription = '1 to 64 letters, digits, hyphens and underscores, such as ''contoso-test-makers'''
+                    }
+                }
+            }
+            Rules = @(
+                {
+                    param ($groups)
+                    $groups | Group-Object { "$($_.name)".Trim() } | Where-Object Count -gt 1 | ForEach-Object {
+                        "'entraGroups' has $($_.Count) groups named '$($_.Name)'. Each group must have a name that no other group in the list has."
+                    }
+                }
+            )
+        }
+        dataverseTeams = @{
+            Type = 'Array'
+            Items = @{
+                Type = 'Object'
+                Required = $true
+                Properties = @{
+                    name = @{ Type = 'String'; Required = $true; MaxLength = 160 }
+                    # The display name of an Entra ID security group, in 'entraGroups' or not
+                    entraGroup = @{ Type = 'String'; Required = $true; MaxLength = 256 }
+                    # Which of the group's users are in the team. It can't change after the team is created.
+                    membershipType = @{ Type = 'String'; AllowedValues = @('Members', 'Owners', 'Guests', 'MembersAndGuests'); Default = 'Members' }
+                    # When it's not set, the deployment doesn't change the team's roles
+                    roles = @{ Type = 'Array'; Items = @{ Type = 'String'; Required = $true; MaxLength = 100 } }
+                }
+            }
+            Rules = @(
+                {
+                    param ($teams)
+                    $teams | Group-Object { "$($_.name)".Trim() } | Where-Object Count -gt 1 | ForEach-Object {
+                        "'dataverseTeams' has $($_.Count) teams named '$($_.Name)'. Each team must have a name that no other team in the list has."
+                    }
+                }
+                {
+                    param ($teams)
+                    $teams | Group-Object { "$("$($_.entraGroup)".Trim()) ($($_.membershipType))" } | Where-Object Count -gt 1 | ForEach-Object {
+                        $first = $_.Group[0]
+                        "'dataverseTeams' has $($_.Count) teams for the group '$("$($first.entraGroup)".Trim())' with the membership type '$($first.membershipType)'. A group can have only one team for each membership type."
+                    }
+                }
+            )
         }
     }
 }

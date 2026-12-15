@@ -23,7 +23,7 @@ The `validatePowerPlatformConfig` task checks the settings that this extension r
 - Digits as text become a whole number.
 - Settings that the configuration leaves out have their default value, or `$null`.
 
-Inside a Power Platform setting, a name that the extension doesn't know is an error, because it's probably a typing mistake. So is a top-level name that starts with `pp` but isn't one of the extension's settings, such as `ppEnviroment`. The task doesn't check the other top-level settings, such as `azureTenantId`, because other extensions read them.
+Inside a Power Platform setting, a name that the extension doesn't know is an error, because it's probably a typing mistake. So is a top-level name that starts with `pp`, `entraGroup` or `dataverseTeam` but isn't one of the extension's settings, such as `ppEnviroment` or `dataverseTeam`. The task doesn't check the other top-level settings, such as `azureTenantId`, because other extensions read them.
 
 ### ppEnvironment
 
@@ -110,6 +110,47 @@ The solutions that the `importSolutions` task imports, in the order of the list.
 | `activatePlugins`  | True/false | `$true`  | Activate the plug-ins and workflows in the solution. |
 | `publishChanges`   | True/false | `$null`  | Publish the customisations after the import. When it's not set, the task publishes the customisations of an unmanaged solution only. The import publishes a managed solution's customisations. |
 | `forceOverwrite`   | True/false | `$false` | Overwrite unmanaged customisations. This can't be undone, so it needs `PowerPlatformAllowDestructive`. |
+
+### entraGroups
+
+The Entra ID security groups that the `ensureEntraSecurityGroups` task creates, or checks. The deployment finds each group by its display name. It doesn't manage who is in a group.
+
+```powershell
+# config/test.ps1
+@{
+    entraGroups = @(
+        @{ name = 'Contoso test makers'; description = 'People who customise the test environment' }
+        @{ name = 'Contoso test data stewards' }
+    )
+}
+```
+
+| Name           | Type | Default | Description |
+| -------------- | ---- | ------- | ----------- |
+| `name`         | Text |         | Required. The group's display name, up to 256 characters. No other group in the list can have it. |
+| `description`  | Text | `$null` | The group's description, up to 1024 characters. When it's not set, the deployment doesn't change it. |
+| `mailNickname` | Text | `$null` | The mail nickname that Microsoft Graph needs to create a group, even one that isn't mail-enabled. From 1 to 64 letters, digits, hyphens and underscores. When it's not set, the deployment uses the name's letters, digits, hyphens and underscores. |
+
+### dataverseTeams
+
+The Dataverse group teams that the `ensureDataverseTeams` task creates, or checks. A group team gives the members of an Entra ID security group access to the environment, through the team's security roles.
+
+```powershell
+# config/test.ps1
+@{
+    dataverseTeams = @(
+        @{ name = 'Makers'; entraGroup = 'Contoso test makers'; roles = @('Environment Maker', 'Basic User') }
+        @{ name = 'Data stewards'; entraGroup = 'Contoso test data stewards'; roles = @('Contoso Data Steward') }
+    )
+}
+```
+
+| Name             | Type          | Default   | Description |
+| ---------------- | ------------- | --------- | ----------- |
+| `name`           | Text          |           | Required. The team's name, up to 160 characters. No other team in the list can have it. |
+| `entraGroup`     | Text          |           | Required. The display name of the team's Entra ID security group. It can be a group in `entraGroups`, or a group that exists already. |
+| `membershipType` | Text          | `Members` | Which of the group's users are in the team: `Members`, `Owners`, `Guests` or `MembersAndGuests`. It can't change after the team is created. A group can have one team for each membership type. |
+| `roles`          | List of text  | `$null`   | The names of the team's security roles. The team gets exactly these roles. Removing a role needs `PowerPlatformAllowDestructive`. When it's not set, the deployment doesn't change the team's roles. |
 
 ### Properties
 
@@ -458,5 +499,49 @@ These components failed:
 | [`Import-DataverseSolution`](docs/functions/Import-DataverseSolution.md) | Imports a solution zip file into a Dataverse environment, and reports the components that failed when the import fails. |
 | [`Get-DataverseImportJobReport`](docs/functions/Get-DataverseImportJobReport.md) | Reads a solution import job from Dataverse, with the components that failed. |
 | [`Merge-DeploymentSettings`](docs/functions/Merge-DeploymentSettings.md) | Fills in a solution's deployment settings template with the values for one environment. |
+
+## Security groups and teams
+
+Two tasks give people access to the environment through Entra ID security groups. The `ensureEntraSecurityGroups` task makes sure that the groups in [`entraGroups`](#entragroups) exist. It runs in the `Provision` stage. The `ensureDataverseTeams` task makes sure that the group teams in [`dataverseTeams`](#dataverseteams) exist, with their security roles. It runs in the `Deploy` stage, after `importSolutions`, because a team's roles may come from a solution. When the configuration has no groups or no teams, the task does nothing, and doesn't sign in. In the `Init` stage, before `connectAzure` signs in, the `checkPowerPlatformSecurity` task checks the settings.
+
+`Assert-EntraSecurityGroup` finds each group by its display name, through Microsoft Graph. Display names aren't unique in Entra ID, so the deployment stops when more than one group has the name. It also stops when the group isn't a security group. When there's no group with the name, the function creates a security group that isn't mail-enabled, with the deployment's identity as its owner. When the description differs, it updates it. The deployment never deletes a group, and doesn't add or remove its members.
+
+When the deployment's identity can't create groups, set `EntraGroupsLookupOnly` to true. The deployment then only finds the groups. A missing group stops the run, and a different description is reported and left as it is.
+
+`Assert-DataverseGroupTeam` finds each team by its group and membership type, through the Dataverse Web API. It creates a missing team in the root business unit, and renames a team whose name differs. Then it gives the team the roles in the configuration, from the team's business unit. It removes the roles that the configuration doesn't list, but only with `PowerPlatformAllowDestructive`, because that takes access away. The deployment checks every change before it makes any, so a removal that it can't make stops the run before it changes the team. A role that doesn't exist stops the run too.
+
+A team's group doesn't have to be in `entraGroups`. When it isn't, or `ensureEntraSecurityGroups` is skipped, the task looks the group up by its display name.
+
+In what-if mode, the functions don't change anything. A role that doesn't exist gives a warning, because a solution that the run would import may add it.
+
+The deployment's identity needs these permissions:
+
+- In Microsoft Graph, permission to read groups, such as `Group.Read.All`. To create groups, it needs `Group.Create` as well. The deployment makes its identity an owner of each group that it creates, so it can update those groups with only `Group.Create`. To update the description of a group that it didn't create, it must own the group, or have `Group.ReadWrite.All`.
+- In the environment, the System Administrator security role.
+
+### Properties
+
+| Name                            | Default Value | ENV Override                            | Description |
+| ------------------------------- | ------------- | --------------------------------------- | ----------- |
+| `SkipEnsureEntraSecurityGroups` | $false        | `ZF_DEPLOY_PP_SKIP_ENSURE_ENTRA_GROUPS` | When true, the `ensureEntraSecurityGroups` task doesn't check or create the groups in `entraGroups`. |
+| `EntraGroupsLookupOnly`         | $false        | `ZF_DEPLOY_PP_ENTRA_GROUPS_LOOKUP_ONLY` | When true, the deployment only finds the groups in `entraGroups`, and never creates or changes them. A missing group stops the run. |
+| `SkipEnsureDataverseTeams`      | $false        | `ZF_DEPLOY_PP_SKIP_ENSURE_TEAMS`        | When true, the `ensureDataverseTeams` task doesn't check or create the teams in `dataverseTeams`. |
+
+### Tasks
+
+| Name                           | Description |
+| ------------------------------ | ----------- |
+| `ensureEntraSecurityGroups`    | Makes sure that the security groups in `entraGroups` exist. Runs in the `Provision` stage. |
+| `ensureDataverseTeams`         | Makes sure that the group teams in `dataverseTeams` exist, with their security roles. Runs in the `Deploy` stage, after `importSolutions`. |
+| `checkPowerPlatformSecurity`   | Checks the `entraGroups` and `dataverseTeams` settings. Runs in the `Init` stage, before `connectAzure` signs in, unless both tasks are skipped. |
+| `runEnsureEntraSecurityGroups` | Signs in with `connectAzure`, and calls `Assert-EntraSecurityGroup` for each group. Runs as part of `ensureEntraSecurityGroups`, and only when the configuration has groups. |
+| `runEnsureDataverseTeams`      | Signs in with `connectAzure`, and calls `Assert-DataverseGroupTeam` for each team. Runs as part of `ensureDataverseTeams`, and only when the configuration has teams. |
+
+### Functions
+
+| Name | Description |
+| ---- | ----------- |
+| [`Assert-EntraSecurityGroup`](docs/functions/Assert-EntraSecurityGroup.md) | Makes sure that an Entra ID security group exists, with the description in the configuration. |
+| [`Assert-DataverseGroupTeam`](docs/functions/Assert-DataverseGroupTeam.md) | Makes sure that a Dataverse group team exists for an Entra ID security group, with the name and security roles in the configuration. |
 
 <!-- END_GENERATED_HELP -->

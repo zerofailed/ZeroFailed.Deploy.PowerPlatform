@@ -27,7 +27,7 @@ Inside a Power Platform setting, a name that the extension doesn't know is an er
 
 ### ppEnvironment
 
-The Power Platform environment to deploy to. The `importSolutions` task uses `url`, and the safeguards use `isProduction` and `adoptExisting`. The tasks that create and configure environments are still to come.
+The Power Platform environment to deploy to. The `ensurePowerPlatformEnvironment` task creates it, or checks it, from these settings. The tasks that work in the environment find it from `domain`, or use `url`. The safeguards use `isProduction` and `adoptExisting`. The tasks that configure environments, such as `managed` and `auditEnabled`, are still to come.
 
 ```powershell
 # config/test.ps1
@@ -55,7 +55,7 @@ The Power Platform environment to deploy to. The `importSolutions` task uses `ur
 | `currency`      | Text         |            | The base currency, as a three-letter code in capitals, such as `USD`, `EUR` or `GBP`. Required unless `adoptExisting` is true. |
 | `managed`       | True/false   | `$null`    | Whether the environment is a Managed Environment. When it's not set, the deployment doesn't change it. |
 | `auditEnabled`  | True/false   | `$null`    | Whether auditing is on. When it's not set, the deployment doesn't change it. |
-| `url`           | Text         |            | The https URL of the environment, with no path, such as `https://contoso-test.crm11.dynamics.com`. It must start with `https://<domain>.`. The `importSolutions` task needs it. Later, the tasks that create and find environments will look it up when it's not set. |
+| `url`           | Text         |            | The https URL of the environment, with no path, such as `https://contoso-test.crm11.dynamics.com`. It must start with `https://<domain>.`. When it's not set, the deployment looks the URL up from `domain`. When it's set, the deployment never creates the environment. |
 | `isProduction`  | True/false   | `$false`   | Whether the environment is a production environment. The deployment's safeguards for production depend on it. It must be true when `type` is `Production`. |
 | `adoptExisting` | True/false   | `$false`   | When true, the deployment uses an environment that already exists, and never creates it or changes its type, region or language. |
 
@@ -161,7 +161,7 @@ The deployment signs in twice, because it uses two kinds of tool:
 - The `connectAzure` task, from [ZeroFailed.Deploy.Azure](https://github.com/zerofailed/ZeroFailed.Deploy.Azure), signs Azure PowerShell in. The tasks that call the Dataverse Web API get their access tokens from that sign-in.
 - The `connectPowerPlatform` task signs the Power Platform CLI in, for the tasks that run `pac`.
 
-The `connectPowerPlatform` task doesn't run in a stage of its own. Tasks that run `pac` list it as a dependency, so a deployment that doesn't need `pac` never signs it in. No task in the extension needs it yet.
+The `connectPowerPlatform` task doesn't run in a stage of its own. Tasks that run `pac` list it as a dependency, so a deployment that doesn't need `pac` never signs it in. The `ensurePowerPlatformEnvironment` and `importSolutions` tasks need it.
 
 The task signs in with a named `pac` authentication profile, `zf-deploy` by default. `PowerPlatformAuthMode` sets how it signs in:
 
@@ -213,11 +213,11 @@ Each time it runs, the task deletes the profile and signs in again. The profile 
 
 ## Environments
 
-`Assert-PowerPlatformEnvironment` makes sure that the environment in [`ppEnvironment`](#ppenvironment) exists, with the settings in the configuration. No task calls it yet. A later release adds a task that calls it in the `Provision` stage.
+The `ensurePowerPlatformEnvironment` task makes sure that the environment in [`ppEnvironment`](#ppenvironment) exists, with the settings in the configuration. It runs in the `Provision` stage. When the configuration has no `ppEnvironment`, it does nothing, and doesn't sign in. The `checkEnsurePowerPlatformEnvironment` task checks the `ppEnvironment` settings and `PowerPlatformEnvironmentTimeoutMinutes` in the `Init` stage, before `connectAzure` signs in. So a mistake stops the deployment before it changes anything. It does these checks even when `SkipValidatePowerPlatformConfig` is true. It signs in with `connectAzure` and `connectPowerPlatform`, and calls `Assert-PowerPlatformEnvironment`. It adds what the function finds or creates to the list of changes at the end of the run.
 
 The function finds the environment by its domain, through the [Power Platform API](https://learn.microsoft.com/rest/api/power-platform/). The domain is the first part of the environment's URL, such as `contoso-test` in `https://contoso-test.crm11.dynamics.com`. The API lists only the environments that the deployment's identity can see.
 
-When the environment doesn't exist, the function creates it with `pac admin create`, and waits for it. Then it waits up to 10 minutes for the Power Platform API to list the new environment. It checks the new environment's settings too. It never creates an environment when `adoptExisting` is true.
+When the environment doesn't exist, the function creates it with `pac admin create`, and waits for it. Then it waits up to 10 minutes for the Power Platform API to list the new environment. It checks the new environment's settings too. It never creates an environment when `adoptExisting` is true, or when the configuration gives `url`. In both cases, the environment should already exist, so the deployment's identity probably can't see it.
 
 If another environment already uses the domain, `pac` adds a number to the domain, such as `contoso-test1`. The function then stops with an error that names the new environment. Before it creates an environment, it also looks for such a numbered environment with the configured display name and type. If it finds one, it stops, so that a second run doesn't create another copy.
 
@@ -234,6 +234,32 @@ When the environment exists, the function compares the settings that the configu
 
 The deployment can't change the type, region, language or currency of an environment. So an error lists every difference. Correct the configuration, or set `adoptExisting` to true to use the environment as it is. In what-if mode, the function writes a warning instead. It lists each difference as a change that a real run would stop at.
 
+### Finding the environment
+
+The tasks that work in the environment, such as `importSolutions`, need its URL. They get it from the `resolvePowerPlatformEnvironment` task, which runs as their dependency:
+
+1. When `ensurePowerPlatformEnvironment` has run, it uses that task's result.
+2. When `ppEnvironment.url` is set, it uses the URL.
+3. Otherwise, it looks the environment up by `ppEnvironment.domain`, through the Power Platform API. If the deployment's identity can't see an environment with the domain, the deployment stops.
+
+So when a deployment skips the `Provision` stage, or sets `SkipEnsurePowerPlatformEnvironment`, the environment must already exist. In what-if mode, when the environment doesn't exist yet, `ensurePowerPlatformEnvironment` lists the environment that it would create. The later tasks then list what they would do in the new environment, without reading it.
+
+### Properties
+
+| Name                                     | Default Value |
+| ---------------------------------------- | ----------- |
+| `SkipEnsurePowerPlatformEnvironment`     | $false |
+| `PowerPlatformEnvironmentTimeoutMinutes` | 60 |
+
+### Tasks
+
+| Name                                | Description |
+| ----------------------------------- | ----------- |
+| `ensurePowerPlatformEnvironment`    | Makes sure that the environment in `ppEnvironment` exists, with the settings in the configuration, and creates it if it doesn't. Runs in the `Provision` stage. |
+| `checkEnsurePowerPlatformEnvironment` | Checks the `ppEnvironment` settings and `PowerPlatformEnvironmentTimeoutMinutes`. Runs in the `Init` stage, before `connectAzure` signs in. |
+| `runEnsurePowerPlatformEnvironment` | Signs in with `connectAzure` and `connectPowerPlatform`, and calls `Assert-PowerPlatformEnvironment`. Runs as part of `ensurePowerPlatformEnvironment`, and only when the configuration has `ppEnvironment`. |
+| `resolvePowerPlatformEnvironment`   | Finds the URL of the environment, for the tasks that work in it. Runs only as a dependency of those tasks. |
+
 ### Functions
 
 | Name | Description |
@@ -244,9 +270,9 @@ The deployment can't change the type, region, language or currency of an environ
 
 The `importSolutions` task imports the solutions in [`ppSolutions`](#ppsolutions), in the order of the list. It reads them from the folder in which [ZeroFailed.Build.PowerPlatform](https://github.com/zerofailed/ZeroFailed.Build.PowerPlatform) packed them. It imports in the `Deploy` stage. When the configuration has no `ppSolutions` list, it does nothing, and doesn't sign `pac` in.
 
-The build packs each solution into its own folder, with the zip files and a `manifest.json` that lists them. Give the deployment the build's `_packages/powerplatform` folder, for example by downloading the build's artefact into the same place. In the `Init` stage, before `connectAzure` signs in, the `findSolutionsToImport` task checks `PowerPlatformImportTimeoutMinutes`, `ppEnvironment.url` and the list. It also finds the zip file of each solution. It checks that the zip file holds the solution, version and package type in the manifest. So a missing zip file or a mistake in the settings stops the deployment before it changes anything. It does these checks even when `SkipValidatePowerPlatformConfig` is true.
+The build packs each solution into its own folder, with the zip files and a `manifest.json` that lists them. Give the deployment the build's `_packages/powerplatform` folder, for example by downloading the build's artefact into the same place. In the `Init` stage, before `connectAzure` signs in, the `findSolutionsToImport` task checks `PowerPlatformImportTimeoutMinutes`, `ppEnvironment.domain`, `ppEnvironment.url` when it's set, and the list. It also finds the zip file of each solution. It checks that the zip file holds the solution, version and package type in the manifest. So a missing zip file or a mistake in the settings stops the deployment before it changes anything. It does these checks even when `SkipValidatePowerPlatformConfig` is true.
 
-The task imports each solution with `Import-DataverseSolution`, and adds the change to the list at the end of the run. It stops at the first import that fails. In what-if mode it imports nothing, and lists the imports that it would run. It still signs `pac` in, so a what-if run checks the sign-in too.
+The task imports each solution with `Import-DataverseSolution`, and adds the change to the list at the end of the run. It stops at the first import that fails. In what-if mode it imports nothing, and lists the imports that it would run. It still signs `pac` in, so a what-if run checks the sign-in too. The task finds the environment's URL as [Finding the environment](#finding-the-environment) describes. When a what-if run would create the environment, the task lists each import into the new environment.
 
 ### Deployment settings
 
@@ -309,7 +335,7 @@ These components failed:
 | ----------------------- | ----------- |
 | `importSolutions`       | Imports the solutions in `ppSolutions`, in the order of the list. Runs in the `Deploy` stage. |
 | `findSolutionsToImport` | Checks the `ppSolutions` settings, finds and checks the zip file of each solution, and fills in each solution's deployment settings. Runs in the `Init` stage, before `connectAzure` signs in. |
-| `runSolutionImports`    | Signs in with `connectAzure` and `connectPowerPlatform`, and imports the solutions. Runs as part of `importSolutions`, and only when there are solutions to import. |
+| `runSolutionImports`    | Signs in with `connectAzure` and `connectPowerPlatform`, finds the environment with `resolvePowerPlatformEnvironment`, and imports the solutions. Runs as part of `importSolutions`, and only when there are solutions to import. |
 
 ### Functions
 

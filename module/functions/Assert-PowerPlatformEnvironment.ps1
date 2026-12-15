@@ -9,7 +9,7 @@ function Assert-PowerPlatformEnvironment {
     .DESCRIPTION
         The function finds the environment by its domain, through the Power Platform API. The domain is the first part of the environment's Dataverse URL, such as 'contoso-test' in 'https://contoso-test.crm11.dynamics.com'.
 
-        When there is no such environment, the function creates it with 'pac admin create', with a Dataverse database, and waits for it. It then waits for the Power Platform API to list the new environment, for up to 10 minutes, and checks that the environment has the type, region, language and currency in the configuration. The function never creates an environment when 'adoptExisting' is true. It throws instead, because an adopted environment must already exist.
+        When there is no such environment, the function creates it with 'pac admin create', with a Dataverse database, and waits for it. It then waits for the Power Platform API to list the new environment, for up to 10 minutes, and checks that the environment has the type, region, language and currency in the configuration. The function never creates an environment when 'adoptExisting' is true. It throws instead, because an adopted environment must already exist. Nor does it create an environment when the configuration gives 'url', because the URL means that the environment already exists. The deployment's identity probably can't see it.
 
         If another environment already uses the domain, 'pac' adds a number to it, such as 'contoso-test1'. The function then can't find the new environment, so it throws, and names the environment that 'pac' created. Before it creates an environment, the function also looks for such a numbered copy with the configured display name and type, and throws if it finds one, so that a second run doesn't create another copy.
 
@@ -82,6 +82,9 @@ function Assert-PowerPlatformEnvironment {
     if (!$found) {
         if ($isAdopted) {
             throw "'ppEnvironment.adoptExisting' is true, but there's no environment with the domain '$domain' that the deployment can see. Check 'ppEnvironment.domain', and that the deployment's identity can see the environment."
+        }
+        if ("$($Environment.url)".Trim()) {
+            throw "'ppEnvironment.url' is '$("$($Environment.url)".Trim())', but there's no environment with the domain '$domain' that the deployment can see. Check that the deployment's identity can see the environment. To let the deployment create the environment, remove 'ppEnvironment.url'."
         }
         foreach ($name in 'displayName', 'region', 'language', 'currency') {
             if ($null -eq $Environment[$name] -or "$($Environment[$name])" -eq '') {

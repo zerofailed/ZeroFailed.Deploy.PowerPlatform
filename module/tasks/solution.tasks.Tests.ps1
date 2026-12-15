@@ -34,6 +34,9 @@ BeforeAll {
     # Make other functions available for mocking
     function Import-DataverseSolution { param ($Path, $EnvironmentUrl, [switch] $Upgrade, [switch] $ForceOverwrite, [switch] $SkipLowerVersion, [switch] $ActivatePlugins, [switch] $PublishChanges, $TimeoutMinutes, $Environment, [switch] $AllowDestructive, [switch] $WhatIfMode, $SettingsFile) }
     . (Join-Path $PSScriptRoot '../functions/_getPowerPlatformEnvironmentUrl.ps1')
+    . (Join-Path $PSScriptRoot '../functions/_newPowerPlatformChange.ps1')
+    . (Join-Path $PSScriptRoot '../functions/_resolvePowerPlatformChangeMode.ps1')
+    . (Join-Path $PSScriptRoot '../functions/_getPowerPlatformEnvironmentSafety.ps1')
     . (Join-Path $PSScriptRoot '../functions/_readSolutionArtifact.ps1')
     . (Join-Path $PSScriptRoot '../functions/_readSolutionZipManifest.ps1')
     . (Join-Path $PSScriptRoot '../functions/_getPowerPlatformConfigSchema.ps1')
@@ -125,6 +128,8 @@ Describe 'importSolutions' {
         $PowerPlatformWhatIf = $false
         $PowerPlatformChanges = [System.Collections.Generic.List[object]]::new()
         $script:PowerPlatformSolutionImports = $null
+        # 'resolvePowerPlatformEnvironment' sets this before 'runSolutionImports' runs
+        $script:PowerPlatformEnvironment = @{ Domain = 'contoso-test'; Id = 'env-1'; Url = 'https://contoso-test.crm11.dynamics.com'; Exists = $true }
         $environment = @{ domain = 'contoso-test'; url = 'https://contoso-test.crm11.dynamics.com/' }
         $script:DeploymentConfig = @{
             ppEnvironment = $environment
@@ -160,10 +165,10 @@ Describe 'importSolutions' {
             $findTask.Jobs[0..1] | Should -Be @('readConfiguration', 'initPowerPlatformSafety')
         }
 
-        It 'should sign in to Azure and pac only when there are solutions to import' {
+        It 'should sign in to Azure and pac, and find the environment, only when there are solutions to import' {
             $runTask.After | Should -BeNullOrEmpty
-            $runTask.Jobs.Count | Should -Be 3
-            $runTask.Jobs[0..1] | Should -Be @('connectAzure', 'connectPowerPlatform')
+            $runTask.Jobs.Count | Should -Be 4
+            $runTask.Jobs[0..2] | Should -Be @('connectAzure', 'connectPowerPlatform', 'resolvePowerPlatformEnvironment')
 
             $script:PowerPlatformSolutionImports = $null
             [bool](& $runTask.If) | Should -BeFalse
@@ -244,7 +249,6 @@ Describe 'importSolutions' {
             & $checkAction
 
             $imports = $script:PowerPlatformSolutionImports
-            $imports.EnvironmentUrl | Should -Be 'https://contoso-test.crm11.dynamics.com'
             $imports.TimeoutMinutes | Should -Be 60
             $imports.Imports.Name | Should -Be @('Core', 'Extra')
             $imports.Imports[1].PackageType | Should -Be 'Unmanaged'
@@ -293,10 +297,29 @@ Describe 'importSolutions' {
             $script:PowerPlatformSolutionImports.TimeoutMinutes | Should -Be ([int]"$Value".Trim())
         }
 
-        It 'should throw when the configuration has no environment URL' {
+        It 'should not need the environment URL, because the environment might not exist until the Provision stage' {
             $environment.Remove('url')
 
-            { & $checkAction } | Should -Throw "The deployment needs the URL of the Dataverse environment.*"
+            & $checkAction
+
+            $script:PowerPlatformSolutionImports.Imports.Name | Should -Be 'Core'
+        }
+
+        It "should throw when the configuration has no environment domain, because <description>, so that 'resolvePowerPlatformEnvironment' can't fail after the Provision stage" -ForEach @(
+            @{ Description = 'there is no ppEnvironment'; Domain = $null; NoEnvironment = $true }
+            @{ Description = 'the domain is missing'; Domain = $null; NoEnvironment = $false }
+            @{ Description = 'the domain is blank'; Domain = '  '; NoEnvironment = $false }
+        ) {
+            if ($noEnvironment) {
+                $script:DeploymentConfig.Remove('ppEnvironment')
+            }
+            else {
+                $environment.Remove('url')
+                $environment.domain = $domain
+            }
+
+            { & $checkAction } | Should -Throw "The deployment needs 'ppEnvironment.domain' in the environment's configuration, to find the environment."
+            $script:PowerPlatformSolutionImports | Should -BeNullOrEmpty
         }
 
         It 'should throw when the list has a solution twice' {
@@ -510,6 +533,61 @@ Describe 'importSolutions' {
     Context 'Importing' {
         BeforeEach {
             & $checkAction
+        }
+
+        It 'should record each import as a change it would make, without reading the environment, when the environment would be created in what-if mode' {
+            New-Artifact Extra
+            $script:DeploymentConfig.ppSolutions = @((New-Solution Core), (New-Solution Extra))
+            & $checkAction
+            $PowerPlatformWhatIf = $true
+            $script:PowerPlatformEnvironment = @{ Domain = 'contoso-test'; Id = $null; Url = $null; Exists = $false }
+
+            & $importAction
+
+            Should -Invoke Import-DataverseSolution -Times 0
+            $PowerPlatformChanges.Count | Should -Be 2
+            $PowerPlatformChanges.Status | Should -Be @('WouldChange', 'WouldChange')
+            $PowerPlatformChanges.Action | Should -Be @('Create', 'Create')
+            $PowerPlatformChanges[0].Target | Should -Be "solution 'contoso_core'"
+            $PowerPlatformChanges[0].Description | Should -Be 'version 1.2.0.0, managed, into the new environment'
+        }
+
+        It 'should record an import with force-overwrite as one that a real run would stop at, when the environment would be created in what-if mode' {
+            $script:DeploymentConfig.ppSolutions = @(New-Solution Core @{ forceOverwrite = $true })
+            & $checkAction
+            $PowerPlatformWhatIf = $true
+            $script:PowerPlatformEnvironment = @{ Domain = 'contoso-test'; Id = $null; Url = $null; Exists = $false }
+            Mock Write-Warning {}
+            Mock Write-Build {}
+
+            & $importAction
+
+            Should -Invoke Import-DataverseSolution -Times 0
+            $PowerPlatformChanges.Count | Should -Be 1
+            $PowerPlatformChanges[0].Action | Should -Be 'Overwrite'
+            $PowerPlatformChanges[0].Status | Should -Be 'WouldStop'
+            Should -Invoke Write-Warning -Times 1 -ParameterFilter { $Message -like "*import the solution 'contoso_core' 1.2.0.0 with force-overwrite*" }
+            Should -Invoke Write-Build -Times 1 -ParameterFilter { $Text -eq "What-if: a real run would stop before it imports the solution 'contoso_core' 1.2.0.0" }
+        }
+
+        It 'should record an import with force-overwrite as one that a real run would make, when destructive changes are allowed' {
+            $script:DeploymentConfig.ppSolutions = @(New-Solution Core @{ forceOverwrite = $true })
+            & $checkAction
+            $PowerPlatformWhatIf = $true
+            $PowerPlatformAllowDestructive = $true
+            $script:PowerPlatformEnvironment = @{ Domain = 'contoso-test'; Id = $null; Url = $null; Exists = $false }
+
+            & $importAction
+
+            $PowerPlatformChanges[0].Action | Should -Be 'Overwrite'
+            $PowerPlatformChanges[0].Status | Should -Be 'WouldChange'
+        }
+
+        It 'should throw when the environment does not exist outside what-if mode' {
+            $script:PowerPlatformEnvironment = @{ Domain = 'contoso-test'; Id = $null; Url = $null; Exists = $false }
+
+            { & $importAction } | Should -Throw "The environment 'contoso-test' doesn't exist, so the deployment can't import the solution 'contoso_core'."
+            Should -Invoke Import-DataverseSolution -Times 0
         }
 
         It 'should import each solution with its settings, and add the change to the list' {

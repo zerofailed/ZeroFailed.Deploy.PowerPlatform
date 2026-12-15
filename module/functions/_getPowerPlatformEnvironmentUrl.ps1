@@ -5,11 +5,11 @@
 function _getPowerPlatformEnvironmentUrl {
     <#
     .SYNOPSIS
-        Gets the URL of the Dataverse environment to deploy to.
+        Gets the URL of the Dataverse environment from the configuration, if it gives one.
     .DESCRIPTION
-        Returns 'ppEnvironment.url' from the environment's configuration, without a '/' at the end. Throws when the configuration doesn't set it, or when it isn't the https URL of an environment.
+        Returns 'ppEnvironment.url' from the environment's configuration, without a '/' at the end, or $null when the configuration doesn't set it. Throws when it isn't the https URL of an environment, or when it doesn't start with 'https://<domain>.' for the configured 'ppEnvironment.domain'.
 
-        Later, the tasks that create and find environments will look the URL up from 'ppEnvironment.domain' when the configuration doesn't set it. Until then, the configuration must set it.
+        When the configuration doesn't set the URL, the 'resolvePowerPlatformEnvironment' task looks it up from 'ppEnvironment.domain'.
     .PARAMETER Environment
         The 'ppEnvironment' section of the environment's configuration.
     .EXAMPLE
@@ -27,13 +27,18 @@ function _getPowerPlatformEnvironmentUrl {
 
     $url = $null -ne $Environment ? "$($Environment['url'])".Trim() : ''
     if (!$url) {
-        throw "The deployment needs the URL of the Dataverse environment. Set 'ppEnvironment.url' in the environment's configuration, such as 'https://contoso-test.crm11.dynamics.com'."
+        return $null
     }
 
     # Check the URL again, because 'validatePowerPlatformConfig' doesn't run when 'SkipValidatePowerPlatformConfig' is true
     $schema = (_getPowerPlatformConfigSchema).ppEnvironment.Properties.url
     if ($url -cnotmatch "^(?:$($schema.Pattern))$") {
         throw "'ppEnvironment.url' is '$url'. It must be $($schema.PatternDescription)."
+    }
+    # The tasks find and name the environment by its domain, so a URL of another environment would send changes to the wrong one
+    $domain = "$($Environment['domain'])".Trim()
+    if ($domain -and $url -notlike "https://$([WildcardPattern]::Escape($domain)).*") {
+        throw "'ppEnvironment.url' must start with 'https://$domain.', because 'ppEnvironment.domain' is '$domain'."
     }
 
     return $url.TrimEnd('/')

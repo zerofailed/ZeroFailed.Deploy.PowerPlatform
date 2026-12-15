@@ -35,6 +35,8 @@ When there is no such environment, the function creates it with 'pac admin creat
 It then waits for the Power Platform API to list the new environment, for up to 10 minutes, and checks that the environment has the type, region, language and currency in the configuration.
 The function never creates an environment when 'adoptExisting' is true.
 It throws instead, because an adopted environment must already exist.
+Nor does it create an environment when the configuration gives 'url', because the URL means that the environment already exists.
+The deployment's identity probably can't see it.
 
 If another environment already uses the domain, 'pac' adds a number to it, such as 'contoso-test1'.
 The function then can't find the new environment, so it throws, and names the environment that 'pac' created.

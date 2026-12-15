@@ -23,6 +23,17 @@ BeforeAll {
         $script:result = _testConfigValue -Value $Solutions -Schema $schema -Path 'ppSolutions' -Errors $script:errors
     }
 
+    function Test-BillingPolicy {
+        param ([hashtable] $Policy)
+        $script:errors = [System.Collections.Generic.List[string]]::new()
+        $schema = (_getPowerPlatformConfigSchema).ppBillingPolicy
+        $script:result = _testConfigValue -Value $Policy -Schema $schema -Path 'ppBillingPolicy' -Errors $script:errors
+    }
+
+    function New-BillingPolicy {
+        @{ name = 'Contoso PAYG'; location = 'unitedkingdom'; resourceGroup = 'contoso-billing' }
+    }
+
     function New-Environment {
         @{
             displayName = 'Contoso Dev'
@@ -37,8 +48,8 @@ BeforeAll {
 
 Describe '_getPowerPlatformConfigSchema' {
 
-    It 'should cover only ppEnvironment and ppSolutions so far' {
-        @((_getPowerPlatformConfigSchema).Keys | Sort-Object) | Should -Be @('ppEnvironment', 'ppSolutions')
+    It 'should cover only ppEnvironment, ppBillingPolicy and ppSolutions so far' {
+        @((_getPowerPlatformConfigSchema).Keys | Sort-Object) | Should -Be @('ppBillingPolicy', 'ppEnvironment', 'ppSolutions')
     }
 
     Context 'ppEnvironment' {
@@ -263,6 +274,88 @@ Describe '_getPowerPlatformConfigSchema' {
                 $errors | Should -HaveCount 5
                 $errors[0] | Should -BeLike "'ppEnvironment.isProduction' must be true*"
             }
+        }
+    }
+
+    Context 'ppBillingPolicy' {
+        It 'should accept a policy without a subscription ID' {
+            Test-BillingPolicy (New-BillingPolicy)
+
+            $errors | Should -BeNullOrEmpty
+            $result.name | Should -Be 'Contoso PAYG'
+            $result.subscriptionId | Should -BeNullOrEmpty
+        }
+
+        It 'should require the name, location and resource group' {
+            Test-BillingPolicy @{}
+
+            $errors | Should -Be @("'ppBillingPolicy.location' is required.", "'ppBillingPolicy.name' is required.", "'ppBillingPolicy.resourceGroup' is required.")
+        }
+
+        It 'should accept the subscription ID <Value>' -ForEach @(
+            @{ Value = '00000000-0000-0000-0000-000000000001' }
+            @{ Value = 'ABCDEF01-2345-6789-abcd-ef0123456789' }
+        ) {
+            $policy = New-BillingPolicy
+            $policy.subscriptionId = $value
+
+            Test-BillingPolicy $policy
+
+            $errors | Should -BeNullOrEmpty
+        }
+
+        It "should reject the subscription ID '<value>'" -ForEach @(
+            @{ Value = 'contoso' }
+            @{ Value = '00000000-0000-0000-0000-00000000000' }
+            @{ Value = '{00000000-0000-0000-0000-000000000001}' }
+        ) {
+            $policy = New-BillingPolicy
+            $policy.subscriptionId = $value
+
+            Test-BillingPolicy $policy
+
+            $errors | Should -HaveCount 1
+            $errors[0] | Should -BeLike "'ppBillingPolicy.subscriptionId'*an Azure subscription ID*"
+        }
+
+        It "should accept the resource group '<value>'" -ForEach @(
+            @{ Value = 'r' }
+            @{ Value = 'Contoso_Billing-rg.(uk)' }
+            @{ Value = 'a' * 90 }
+        ) {
+            $policy = New-BillingPolicy
+            $policy.resourceGroup = $value
+
+            Test-BillingPolicy $policy
+
+            $errors | Should -BeNullOrEmpty
+        }
+
+        It "should reject the resource group '<value>'" -ForEach @(
+            @{ Value = 'contoso.' }
+            @{ Value = 'contoso billing' }
+            @{ Value = 'a' * 91 }
+        ) {
+            $policy = New-BillingPolicy
+            $policy.resourceGroup = $value
+
+            Test-BillingPolicy $policy
+
+            $errors | Should -HaveCount 1
+            $errors[0] | Should -BeLike "'ppBillingPolicy.resourceGroup'*an Azure resource group name*"
+        }
+
+        It "should reject the location '<value>'" -ForEach @(
+            @{ Value = 'UK South' }
+            @{ Value = 'UnitedKingdom' }
+        ) {
+            $policy = New-BillingPolicy
+            $policy.location = $value
+
+            Test-BillingPolicy $policy
+
+            $errors | Should -HaveCount 1
+            $errors[0] | Should -BeLike "'ppBillingPolicy.location'*a region name in lowercase letters*"
         }
     }
 

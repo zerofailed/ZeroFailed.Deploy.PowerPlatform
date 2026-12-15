@@ -27,7 +27,7 @@ Inside a Power Platform setting, a name that the extension doesn't know is an er
 
 ### ppEnvironment
 
-The Power Platform environment to deploy to. The `ensurePowerPlatformEnvironment` task creates it, or checks it, from these settings. The tasks that work in the environment find it from `domain`, or use `url`. The safeguards use `isProduction` and `adoptExisting`. The tasks that configure environments, such as `managed` and `auditEnabled`, are still to come.
+The Power Platform environment to deploy to. The `ensurePowerPlatformEnvironment` task creates it, or checks it, from these settings. The tasks that work in the environment find it from `domain`, or use `url`. The safeguards use `isProduction` and `adoptExisting`. The tasks in [Managed Environments and auditing](#managed-environments-and-auditing) apply `managed` and the audit settings.
 
 ```powershell
 # config/test.ps1
@@ -39,6 +39,7 @@ The Power Platform environment to deploy to. The `ensurePowerPlatformEnvironment
         region = 'unitedkingdom'
         language = 1033
         currency = 'GBP'
+        managed = $true
         auditEnabled = $false
         url = 'https://contoso-test.crm11.dynamics.com'
     }
@@ -53,8 +54,10 @@ The Power Platform environment to deploy to. The `ensurePowerPlatformEnvironment
 | `region`        | Text         |            | The region of the environment, in lowercase letters, such as `unitedstates`, `europe` or `unitedkingdom`. Required unless `adoptExisting` is true. |
 | `language`      | Whole number |            | The base language, as a language code (LCID), such as `1033` for English (United States). Required unless `adoptExisting` is true. |
 | `currency`      | Text         |            | The base currency, as a three-letter code in capitals, such as `USD`, `EUR` or `GBP`. Required unless `adoptExisting` is true. |
-| `managed`       | True/false   | `$null`    | Whether the environment is a Managed Environment. When it's not set, the deployment doesn't change it. |
+| `managed`       | True/false   | `$null`    | Whether the environment is a Managed Environment. When it's not set, the deployment doesn't change it. Turning it off needs `PowerPlatformAllowDestructive`. |
 | `auditEnabled`  | True/false   | `$null`    | Whether auditing is on. When it's not set, the deployment doesn't change it. |
+| `auditRetentionDays` | Whole number | `$null` | How many days Dataverse keeps audit logs, from 1 to 365000, or -1 to keep them forever. When it's not set, the deployment doesn't change it. A new period applies only to new logs. |
+| `auditUserAccess` | True/false | `$null`   | Whether Dataverse logs each time a user accesses the environment. It can't be true when `auditEnabled` is false. When it's not set, the deployment doesn't change it. |
 | `url`           | Text         |            | The https URL of the environment, with no path, such as `https://contoso-test.crm11.dynamics.com`. It must start with `https://<domain>.`. When it's not set, the deployment looks the URL up from `domain`. When it's set, the deployment never creates the environment. |
 | `isProduction`  | True/false   | `$false`   | Whether the environment is a production environment. The deployment's safeguards for production depend on it. It must be true when `type` is `Production`. |
 | `adoptExisting` | True/false   | `$false`   | When true, the deployment uses an environment that already exists, and never creates it or changes its type, region or language. |
@@ -238,7 +241,9 @@ Each time it runs, the task deletes the profile and signs in again. The profile 
 
 ## Environments
 
-The `ensurePowerPlatformEnvironment` task makes sure that the environment in [`ppEnvironment`](#ppenvironment) exists, with the settings in the configuration. It runs in the `Provision` stage. When the configuration has no `ppEnvironment`, it does nothing, and doesn't sign in. The `checkEnsurePowerPlatformEnvironment` task checks the `ppEnvironment` settings and `PowerPlatformEnvironmentTimeoutMinutes` in the `Init` stage, before `connectAzure` signs in. So a mistake stops the deployment before it changes anything. It does these checks even when `SkipValidatePowerPlatformConfig` is true. It signs in with `connectAzure` and `connectPowerPlatform`, and calls `Assert-PowerPlatformEnvironment`. It adds what the function finds or creates to the list of changes at the end of the run.
+The `ensurePowerPlatformEnvironment` task makes sure that the environment in [`ppEnvironment`](#ppenvironment) exists, with the settings in the configuration. It runs in the `Provision` stage. When the configuration has no `ppEnvironment`, it does nothing, and doesn't sign in. It signs in with `connectAzure` and `connectPowerPlatform`, and calls `Assert-PowerPlatformEnvironment`. It adds what the function finds or creates to the list of changes at the end of the run.
+
+The `checkPowerPlatformEnvironment` task checks the `ppEnvironment` settings and `PowerPlatformEnvironmentTimeoutMinutes` in the `Init` stage, before `connectAzure` signs in. So a mistake stops the deployment before it changes anything. It does these checks even when `SkipValidatePowerPlatformConfig` is true. It checks the timeout unless `SkipEnsurePowerPlatformEnvironment` is true. It doesn't run when all the tasks that use it are skipped: `ensurePowerPlatformEnvironment`, `ensurePowerPlatformManagedEnvironment` and `ensureDataverseAuditSettings`.
 
 The function finds the environment by its domain, through the [Power Platform API](https://learn.microsoft.com/rest/api/power-platform/). The domain is the first part of the environment's URL, such as `contoso-test` in `https://contoso-test.crm11.dynamics.com`. The API lists only the environments that the deployment's identity can see.
 
@@ -281,7 +286,7 @@ So when a deployment skips the `Provision` stage, or sets `SkipEnsurePowerPlatfo
 | Name                                | Description |
 | ----------------------------------- | ----------- |
 | `ensurePowerPlatformEnvironment`    | Makes sure that the environment in `ppEnvironment` exists, with the settings in the configuration, and creates it if it doesn't. Runs in the `Provision` stage. |
-| `checkEnsurePowerPlatformEnvironment` | Checks the `ppEnvironment` settings and `PowerPlatformEnvironmentTimeoutMinutes`. Runs in the `Init` stage, before `connectAzure` signs in. |
+| `checkPowerPlatformEnvironment`     | Checks the `ppEnvironment` settings and `PowerPlatformEnvironmentTimeoutMinutes`, for the tasks that work on the environment. Runs in the `Init` stage, before `connectAzure` signs in, unless all those tasks are skipped. |
 | `runEnsurePowerPlatformEnvironment` | Signs in with `connectAzure` and `connectPowerPlatform`, and calls `Assert-PowerPlatformEnvironment`. Runs as part of `ensurePowerPlatformEnvironment`, and only when the configuration has `ppEnvironment`. |
 | `resolvePowerPlatformEnvironment`   | Finds the URL of the environment, for the tasks that work in it. Runs only as a dependency of those tasks. |
 
@@ -290,6 +295,47 @@ So when a deployment skips the `Provision` stage, or sets `SkipEnsurePowerPlatfo
 | Name | Description |
 | ---- | ----------- |
 | [`Assert-PowerPlatformEnvironment`](docs/functions/Assert-PowerPlatformEnvironment.md) | Makes sure that a Power Platform environment exists, with the type, region, language and currency in the configuration. |
+
+## Managed Environments and auditing
+
+Two tasks apply the settings in [`ppEnvironment`](#ppenvironment) that the deployment can change in an environment that exists. Each one runs in the `Provision` stage, after `ensurePowerPlatformEnvironment`. Each one does nothing when the configuration doesn't set its settings. Both apply the settings even when `adoptExisting` is true, because the configuration sets them on purpose.
+
+The `ensurePowerPlatformManagedEnvironment` task calls `Assert-PowerPlatformManagedEnvironment`. The function reads the environment's protection level through the Power Platform API. `Standard` means that the environment is a Managed Environment, and `Basic` means that it isn't. When the level differs from `managed`, the function sets it with `pac admin set-governance-config`. Turning Managed Environments off needs `PowerPlatformAllowDestructive`, because the environment loses the governance features that it uses. Check that no Managed Environment features are in use first. Only a Power Platform administrator or a Dynamics 365 administrator can change the setting.
+
+The `ensureDataverseAuditSettings` task calls `Assert-DataverseAuditSettings`. The function compares `auditEnabled`, `auditRetentionDays` and `auditUserAccess` with the environment's `organization` record, through the Dataverse Web API. It updates every setting that differs in one request. When the configuration turns user access logging on but doesn't set `auditEnabled`, auditing must already be on in the environment. Otherwise the task stops. The identity needs the System Administrator or System Customizer role in the environment.
+
+| Setting | Organization column |
+| ------- | ------------------- |
+| `auditEnabled` | `isauditenabled` |
+| `auditRetentionDays` | `auditretentionperiodv2` |
+| `auditUserAccess` | `isuseraccessauditenabled` |
+
+In a production environment, a change that reduces auditing needs `PowerPlatformAllowDestructive`, because the environment keeps less of its audit trail from then on. These changes reduce auditing: turning auditing off, turning user access logging off, and a shorter retention period. In other environments, every change is an ordinary change.
+
+In what-if mode, neither task changes anything. When the environment would be created, the tasks list the settings that they would apply, without reading anything.
+
+### Properties
+
+| Name                                        | Default Value | ENV Override                                   | Description |
+| ------------------------------------------- | ------------- | ---------------------------------------------- | ----------- |
+| `SkipEnsurePowerPlatformManagedEnvironment` | $false        | `ZF_DEPLOY_PP_SKIP_ENSURE_MANAGED_ENVIRONMENT` | When true, the `ensurePowerPlatformManagedEnvironment` task doesn't turn Managed Environments on or off. |
+| `SkipEnsureDataverseAuditSettings`          | $false        | `ZF_DEPLOY_PP_SKIP_ENSURE_AUDIT_SETTINGS`      | When true, the `ensureDataverseAuditSettings` task doesn't change the environment's audit settings. |
+
+### Tasks
+
+| Name                                       | Description |
+| ------------------------------------------ | ----------- |
+| `ensurePowerPlatformManagedEnvironment`    | Makes sure that the environment is, or isn't, a Managed Environment, as `managed` says. Runs in the `Provision` stage. |
+| `runEnsurePowerPlatformManagedEnvironment` | Signs in with `connectAzure` and `connectPowerPlatform`, and calls `Assert-PowerPlatformManagedEnvironment`. Runs as part of `ensurePowerPlatformManagedEnvironment`, and only when the configuration sets `managed`. |
+| `ensureDataverseAuditSettings`             | Makes sure that the environment's audit settings match the configuration. Runs in the `Provision` stage. |
+| `runEnsureDataverseAuditSettings`          | Signs in with `connectAzure`, and calls `Assert-DataverseAuditSettings`. Runs as part of `ensureDataverseAuditSettings`, and only when the configuration sets an audit setting. |
+
+### Functions
+
+| Name | Description |
+| ---- | ----------- |
+| [`Assert-PowerPlatformManagedEnvironment`](docs/functions/Assert-PowerPlatformManagedEnvironment.md) | Makes sure that an environment is, or isn't, a Managed Environment. |
+| [`Assert-DataverseAuditSettings`](docs/functions/Assert-DataverseAuditSettings.md) | Makes sure that a Dataverse environment's audit settings match the configuration. |
 
 ## Billing policy
 

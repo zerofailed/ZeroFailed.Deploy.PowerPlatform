@@ -49,6 +49,9 @@ function _getPowerPlatformConfigSchema {
                 }
                 managed = @{ Type = 'Boolean' }
                 auditEnabled = @{ Type = 'Boolean' }
+                # Days to keep audit logs, from 1 to 365000, or -1 to keep them forever, as in the organization's 'auditretentionperiodv2'
+                auditRetentionDays = @{ Type = 'Integer'; Minimum = -1; Maximum = 365000 }
+                auditUserAccess = @{ Type = 'Boolean' }
                 url = @{
                     Type = 'String'
                     Pattern = 'https://[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+/?'
@@ -68,6 +71,18 @@ function _getPowerPlatformConfigSchema {
                     param ($environment)
                     if ($environment.url -and $environment.domain -and $environment.url -notlike "https://$($environment.domain).*") {
                         "'ppEnvironment.url' must start with 'https://$($environment.domain).', because 'ppEnvironment.domain' is '$($environment.domain)'."
+                    }
+                }
+                {
+                    param ($environment)
+                    if ($environment.auditRetentionDays -eq 0) {
+                        "'ppEnvironment.auditRetentionDays' can't be 0. Give a number of days from 1 to 365000, or -1 to keep the audit logs forever."
+                    }
+                }
+                {
+                    param ($environment)
+                    if ($environment.auditUserAccess -eq $true -and $environment.auditEnabled -eq $false) {
+                        "'ppEnvironment.auditUserAccess' can't be true when 'ppEnvironment.auditEnabled' is false, because Dataverse logs user access only when auditing is on."
                     }
                 }
                 {

@@ -277,6 +277,59 @@ Describe '_getPowerPlatformConfigSchema' {
         }
     }
 
+    Context 'ppEnvironment audit settings' {
+        It 'should accept the retention <value>' -ForEach @(
+            @{ Value = -1 }
+            @{ Value = 1 }
+            @{ Value = '365000' }
+        ) {
+            $environment = New-Environment
+            $environment.auditRetentionDays = $value
+
+            Test-Environment $environment
+
+            $errors | Should -BeNullOrEmpty
+            $result.auditRetentionDays | Should -Be ([int] $value)
+        }
+
+        It 'should reject the retention <value>' -ForEach @(
+            @{ Value = -2; Expected = "'ppEnvironment.auditRetentionDays'*" }
+            @{ Value = 365001; Expected = "'ppEnvironment.auditRetentionDays'*" }
+            @{ Value = 0; Expected = "'ppEnvironment.auditRetentionDays' can't be 0. Give a number of days from 1 to 365000, or -1 to keep the audit logs forever." }
+        ) {
+            $environment = New-Environment
+            $environment.auditRetentionDays = $value
+
+            Test-Environment $environment
+
+            $errors | Should -HaveCount 1
+            $errors[0] | Should -BeLike $expected
+        }
+
+        It 'should reject user access logging when auditing is off' {
+            $environment = New-Environment
+            $environment.auditEnabled = 'false'
+            $environment.auditUserAccess = 'true'
+
+            Test-Environment $environment
+
+            $errors | Should -Be @("'ppEnvironment.auditUserAccess' can't be true when 'ppEnvironment.auditEnabled' is false, because Dataverse logs user access only when auditing is on.")
+        }
+
+        It 'should accept user access logging when auditing is on, or not set' -ForEach @(
+            @{ AuditEnabled = $true }
+            @{ AuditEnabled = $null }
+        ) {
+            $environment = New-Environment
+            $environment.auditEnabled = $auditEnabled
+            $environment.auditUserAccess = $true
+
+            Test-Environment $environment
+
+            $errors | Should -BeNullOrEmpty
+        }
+    }
+
     Context 'ppBillingPolicy' {
         It 'should accept a policy without a subscription ID' {
             Test-BillingPolicy (New-BillingPolicy)

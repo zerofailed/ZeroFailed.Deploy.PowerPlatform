@@ -82,4 +82,21 @@ Describe '_sendDataverseRequest' {
         (_sendDataverseRequest -ResourceUrl $root -Method POST -Uri $uri -SafeToRepeat $true).RetryText | Should -BeExactly ', after 1 retry'
         Should -Invoke _sendHttpRequest -Times 2
     }
+
+    It 'should name the service in the error' {
+        Set-Responses @{ StatusCode = 403; Content = '{"error":{"code":"Forbidden","message":"No access."}}'; Headers = @{} }
+
+        { _sendDataverseRequest -ResourceUrl 'https://api.powerplatform.com' -Method GET -Uri 'https://api.powerplatform.com/x' -SafeToRepeat $true -ServiceName 'Power Platform API' } |
+            Should -Throw 'The Power Platform API returned 403 for GET https://api.powerplatform.com/x. No access. (code Forbidden)'
+    }
+
+    It 'should not treat a 404 from another service as a deleted record' {
+        Set-Responses @(
+            @{ StatusCode = 503; Content = ''; Headers = @{} }
+            @{ StatusCode = 404; Content = '{"error":{"code":"0x80040217","message":"Not found."}}'; Headers = @{} }
+        )
+
+        { _sendDataverseRequest -ResourceUrl 'https://api.powerplatform.com' -Method DELETE -Uri 'https://api.powerplatform.com/x' -SafeToRepeat $true -ServiceName 'Power Platform API' } |
+            Should -Throw 'The Power Platform API returned 404 for DELETE https://api.powerplatform.com/x, after 1 retry.*'
+    }
 }

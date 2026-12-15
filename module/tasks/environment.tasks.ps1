@@ -6,12 +6,12 @@
 
 # Synopsis: Makes sure that the environment in 'ppEnvironment' exists, with the settings in the configuration, and creates it if it doesn't. It runs in the Provision stage.
 # InvokeBuild checks a task's condition before it runs the task's dependencies, so this condition can't read the configuration. 'runEnsurePowerPlatformEnvironment' checks it, after 'readConfiguration' has run.
-task ensurePowerPlatformEnvironment -If { !$SkipEnsurePowerPlatformEnvironment } -After ProvisionCore readConfiguration,checkEnsurePowerPlatformEnvironment,runEnsurePowerPlatformEnvironment
+task ensurePowerPlatformEnvironment -If { !$SkipEnsurePowerPlatformEnvironment } -After ProvisionCore readConfiguration,checkPowerPlatformEnvironment,runEnsurePowerPlatformEnvironment
 
-# Synopsis: Checks the 'ppEnvironment' settings and the properties of 'ensurePowerPlatformEnvironment'. It runs in the Init stage, before 'connectAzure' signs in, so that a mistake stops the deployment before it changes anything.
-# '-Before connectAzure' makes it run before the sign-in. '-After InitCore' makes it run when 'connectAzure' is skipped, because a skipped task skips its dependencies too. 'ensurePowerPlatformEnvironment' depends on it as well, for a run that skips the Init stage.
-# 'runEnsurePowerPlatformEnvironment' runs only when this task found 'ppEnvironment'.
-task checkEnsurePowerPlatformEnvironment -If { !$SkipEnsurePowerPlatformEnvironment } -After InitCore -Before connectAzure readConfiguration,{
+# Synopsis: Checks the 'ppEnvironment' settings, and the properties of the tasks that work on the environment. It runs in the Init stage, before 'connectAzure' signs in, so that a mistake stops the deployment before it changes anything.
+# '-Before connectAzure' makes it run before the sign-in. '-After InitCore' makes it run when 'connectAzure' is skipped, because a skipped task skips its dependencies too. The tasks in this file depend on it as well, for a run that skips the Init stage.
+# The 'run...' tasks run only when this task found 'ppEnvironment'. It runs unless all the tasks that use it are skipped.
+task checkPowerPlatformEnvironment -If { !$SkipEnsurePowerPlatformEnvironment -or !$SkipEnsurePowerPlatformManagedEnvironment -or !$SkipEnsureDataverseAuditSettings } -After InitCore -Before connectAzure readConfiguration,{
 
     $script:PowerPlatformEnvironmentSettings = $null
     $environment = $script:DeploymentConfig ? $script:DeploymentConfig.ppEnvironment : $null
@@ -26,14 +26,15 @@ task checkEnsurePowerPlatformEnvironment -If { !$SkipEnsurePowerPlatformEnvironm
         throw "The 'ppEnvironment' settings have problems:`n$(($errors | ForEach-Object { "- $_" }) -join "`n")"
     }
 
+    # Only 'ensurePowerPlatformEnvironment' uses the timeout
     $timeout = 0
-    if (![int]::TryParse("$PowerPlatformEnvironmentTimeoutMinutes".Trim(), [ref] $timeout) -or $timeout -lt 1 -or $timeout -gt 1440) {
+    if (!$SkipEnsurePowerPlatformEnvironment -and (![int]::TryParse("$PowerPlatformEnvironmentTimeoutMinutes".Trim(), [ref] $timeout) -or $timeout -lt 1 -or $timeout -gt 1440)) {
         throw "'PowerPlatformEnvironmentTimeoutMinutes' is '$PowerPlatformEnvironmentTimeoutMinutes'. It must be a whole number of minutes, from 1 to 1440."
     }
     $script:PowerPlatformEnvironmentSettings = @{ Environment = $environment; TimeoutMinutes = $timeout }
 }
 
-# Synopsis: Signs in, and runs 'Assert-PowerPlatformEnvironment', for 'ensurePowerPlatformEnvironment'. It runs only when 'checkEnsurePowerPlatformEnvironment' found 'ppEnvironment', so that it doesn't sign in when the extension isn't configured.
+# Synopsis: Signs in, and runs 'Assert-PowerPlatformEnvironment', for 'ensurePowerPlatformEnvironment'. It runs only when 'checkPowerPlatformEnvironment' found 'ppEnvironment', so that it doesn't sign in when the extension isn't configured.
 # It signs 'pac' in, because 'Assert-PowerPlatformEnvironment' creates an environment with 'pac admin create'.
 task runEnsurePowerPlatformEnvironment -If { $script:PowerPlatformEnvironmentSettings } initPowerPlatformSafety,connectAzure,connectPowerPlatform,{
 
@@ -63,6 +64,30 @@ task runEnsurePowerPlatformEnvironment -If { $script:PowerPlatformEnvironmentSet
     foreach ($change in $result.Changes | Where-Object Status -eq 'NotChanged') {
         Write-Build Yellow "Left the environment '$domain' unchanged: would $($change.Action.ToLowerInvariant()) its $($change.Description)"
     }
+}
+
+# Synopsis: Makes sure that the environment is, or isn't, a Managed Environment, as 'ppEnvironment.managed' says. It runs in the Provision stage.
+task ensurePowerPlatformManagedEnvironment -If { !$SkipEnsurePowerPlatformManagedEnvironment } -After ProvisionCore readConfiguration,checkPowerPlatformEnvironment,runEnsurePowerPlatformManagedEnvironment
+
+# Synopsis: Signs in, and runs 'Assert-PowerPlatformManagedEnvironment', for 'ensurePowerPlatformManagedEnvironment'. It runs only when the configuration sets 'ppEnvironment.managed'.
+# It depends on 'ensurePowerPlatformEnvironment', so that the environment exists first. It signs 'pac' in, because 'pac admin set-governance-config' changes the setting.
+task runEnsurePowerPlatformManagedEnvironment -If { $script:PowerPlatformEnvironmentSettings -and $null -ne $script:PowerPlatformEnvironmentSettings.Environment.managed } initPowerPlatformSafety,connectAzure,connectPowerPlatform,ensurePowerPlatformEnvironment,resolvePowerPlatformEnvironment,{
+
+    $environment = $script:PowerPlatformEnvironment
+    $result = Assert-PowerPlatformManagedEnvironment -Environment $script:PowerPlatformEnvironmentSettings.Environment -NewEnvironment:(!$environment.Exists) -AllowDestructive:($PowerPlatformAllowDestructive -eq $true) -WhatIfMode:($PowerPlatformWhatIf -eq $true)
+    _writePowerPlatformEnvironmentChanges -Changes $result.Changes -What 'Managed Environment setting' -Domain $environment.Domain -List $PowerPlatformChanges
+}
+
+# Synopsis: Makes sure that the environment's audit settings match 'ppEnvironment.auditEnabled', 'auditRetentionDays' and 'auditUserAccess'. It runs in the Provision stage.
+task ensureDataverseAuditSettings -If { !$SkipEnsureDataverseAuditSettings } -After ProvisionCore readConfiguration,checkPowerPlatformEnvironment,runEnsureDataverseAuditSettings
+
+# Synopsis: Signs in, and runs 'Assert-DataverseAuditSettings', for 'ensureDataverseAuditSettings'. It runs only when the configuration sets one of the audit settings.
+# It depends on 'ensurePowerPlatformEnvironment', so that the environment exists first.
+task runEnsureDataverseAuditSettings -If { $script:PowerPlatformEnvironmentSettings -and @($script:PowerPlatformEnvironmentSettings.Environment.auditEnabled, $script:PowerPlatformEnvironmentSettings.Environment.auditRetentionDays, $script:PowerPlatformEnvironmentSettings.Environment.auditUserAccess | Where-Object { $null -ne $_ }).Count -gt 0 } initPowerPlatformSafety,connectAzure,ensurePowerPlatformEnvironment,resolvePowerPlatformEnvironment,{
+
+    $environment = $script:PowerPlatformEnvironment
+    $result = Assert-DataverseAuditSettings -EnvironmentUrl $environment.Url -Environment $script:PowerPlatformEnvironmentSettings.Environment -NewEnvironment:(!$environment.Exists) -AllowDestructive:($PowerPlatformAllowDestructive -eq $true) -WhatIfMode:($PowerPlatformWhatIf -eq $true)
+    _writePowerPlatformEnvironmentChanges -Changes $result.Changes -What 'audit settings' -Domain $environment.Domain -List $PowerPlatformChanges
 }
 
 # Synopsis: Finds the URL of the environment in 'ppEnvironment', for the tasks that work in the environment. It doesn't run in a stage of its own.

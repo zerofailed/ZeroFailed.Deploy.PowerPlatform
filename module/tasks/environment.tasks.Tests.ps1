@@ -33,6 +33,9 @@ BeforeAll {
     # Make other functions available for mocking
     function Assert-PowerPlatformEnvironment { param ($Environment, $TimeoutMinutes, [switch] $AllowDestructive, [switch] $WhatIfMode) }
     function _findPowerPlatformEnvironment { param ($Domain, [switch] $NumberedCopies) }
+    function Assert-PowerPlatformManagedEnvironment { param ($Environment, [switch] $NewEnvironment, [switch] $AllowDestructive, [switch] $WhatIfMode) }
+    function Assert-DataverseAuditSettings { param ($EnvironmentUrl, $Environment, [switch] $NewEnvironment, [switch] $AllowDestructive, [switch] $WhatIfMode) }
+    . (Join-Path $PSScriptRoot '../functions/_writePowerPlatformEnvironmentChanges.ps1')
     . (Join-Path $PSScriptRoot '../functions/_getPowerPlatformEnvironmentUrl.ps1')
     . (Join-Path $PSScriptRoot '../functions/_getPowerPlatformConfigSchema.ps1')
     . (Join-Path $PSScriptRoot '../functions/_testConfigValue.ps1')
@@ -42,7 +45,7 @@ BeforeAll {
     # sut
     . $PSCommandPath.Replace('.Tests.ps1', '.ps1')
     $task = $script:tasks['ensurePowerPlatformEnvironment']
-    $checkTask = $script:tasks['checkEnsurePowerPlatformEnvironment']
+    $checkTask = $script:tasks['checkPowerPlatformEnvironment']
     $runTask = $script:tasks['runEnsurePowerPlatformEnvironment']
     $resolveTask = $script:tasks['resolvePowerPlatformEnvironment']
     $checkAction = $checkTask.Jobs | Where-Object { $_ -is [scriptblock] }
@@ -59,7 +62,7 @@ Describe 'Environment properties' {
 
     BeforeEach {
         $script:environmentVariables = @{}
-        Remove-Variable SkipEnsurePowerPlatformEnvironment, PowerPlatformEnvironmentTimeoutMinutes -ErrorAction Ignore
+        Remove-Variable SkipEnsurePowerPlatformEnvironment, PowerPlatformEnvironmentTimeoutMinutes, SkipEnsurePowerPlatformManagedEnvironment, SkipEnsureDataverseAuditSettings -ErrorAction Ignore
     }
 
     It 'should check the environment, and wait up to 60 minutes for a new one, by default' {
@@ -67,15 +70,24 @@ Describe 'Environment properties' {
 
         $SkipEnsurePowerPlatformEnvironment | Should -BeFalse
         $PowerPlatformEnvironmentTimeoutMinutes | Should -Be 60
+        $SkipEnsurePowerPlatformManagedEnvironment | Should -BeFalse
+        $SkipEnsureDataverseAuditSettings | Should -BeFalse
     }
 
-    It 'should read both properties from their environment variables' {
-        $script:environmentVariables = @{ ZF_DEPLOY_PP_SKIP_ENSURE_ENVIRONMENT = 'true'; ZF_DEPLOY_PP_ENVIRONMENT_TIMEOUT_MINUTES = '90' }
+    It 'should read the properties from their environment variables' {
+        $script:environmentVariables = @{
+            ZF_DEPLOY_PP_SKIP_ENSURE_ENVIRONMENT = 'true'
+            ZF_DEPLOY_PP_ENVIRONMENT_TIMEOUT_MINUTES = '90'
+            ZF_DEPLOY_PP_SKIP_ENSURE_MANAGED_ENVIRONMENT = 'yes'
+            ZF_DEPLOY_PP_SKIP_ENSURE_AUDIT_SETTINGS = '1'
+        }
 
         . (Join-Path $PSScriptRoot 'environment.properties.ps1')
 
         $SkipEnsurePowerPlatformEnvironment | Should -BeTrue
         $PowerPlatformEnvironmentTimeoutMinutes | Should -Be '90'
+        $SkipEnsurePowerPlatformManagedEnvironment | Should -BeTrue
+        $SkipEnsureDataverseAuditSettings | Should -BeTrue
     }
 }
 
@@ -89,7 +101,7 @@ Describe 'ensurePowerPlatformEnvironment' {
         $PowerPlatformWhatIf = $false
         $PowerPlatformAllowDestructive = $false
         Mock Write-Build {}
-        # 'checkEnsurePowerPlatformEnvironment' runs in the Init stage, before 'runEnsurePowerPlatformEnvironment'
+        # 'checkPowerPlatformEnvironment' runs in the Init stage, before 'runEnsurePowerPlatformEnvironment'
         & $checkAction
         Mock Assert-PowerPlatformEnvironment {
             [pscustomobject]@{ Id = 'env-1'; Url = 'https://contoso-test.crm11.dynamics.com'; DisplayName = 'Contoso Test'; Exists = $true; Changes = @() }
@@ -100,7 +112,7 @@ Describe 'ensurePowerPlatformEnvironment' {
 
         It 'should run after ProvisionCore, reading the configuration and checking the properties first' {
             $task.After | Should -Be 'ProvisionCore'
-            $task.Jobs | Should -Be @('readConfiguration', 'checkEnsurePowerPlatformEnvironment', 'runEnsurePowerPlatformEnvironment')
+            $task.Jobs | Should -Be @('readConfiguration', 'checkPowerPlatformEnvironment', 'runEnsurePowerPlatformEnvironment')
         }
 
         It 'should check the settings in the Init stage, after reading the configuration and before connectAzure signs in' {
@@ -108,11 +120,29 @@ Describe 'ensurePowerPlatformEnvironment' {
             $checkTask.Before | Should -Be 'connectAzure'
             $checkTask.Jobs.Count | Should -Be 2
             $checkTask.Jobs[0] | Should -Be 'readConfiguration'
+        }
 
-            $SkipEnsurePowerPlatformEnvironment = $false
-            & $checkTask.If | Should -BeTrue
+        It 'should check the settings unless all the tasks that use them are skipped, when <description>' -ForEach @(
+            @{ Description = 'none is skipped'; Environment = $false; Managed = $false; Audit = $false; Expected = $true }
+            @{ Description = 'only the environment task runs'; Environment = $false; Managed = $true; Audit = $true; Expected = $true }
+            @{ Description = 'only the Managed Environment task runs'; Environment = $true; Managed = $false; Audit = $true; Expected = $true }
+            @{ Description = 'only the audit task runs'; Environment = $true; Managed = $true; Audit = $false; Expected = $true }
+            @{ Description = 'all are skipped'; Environment = $true; Managed = $true; Audit = $true; Expected = $false }
+        ) {
+            $SkipEnsurePowerPlatformEnvironment = $environment
+            $SkipEnsurePowerPlatformManagedEnvironment = $managed
+            $SkipEnsureDataverseAuditSettings = $audit
+
+            [bool] (& $checkTask.If) | Should -Be $expected
+        }
+
+        It "should not check the timeout when 'ensurePowerPlatformEnvironment' is skipped" {
             $SkipEnsurePowerPlatformEnvironment = $true
-            & $checkTask.If | Should -BeFalse
+            $PowerPlatformEnvironmentTimeoutMinutes = 'sixty'
+
+            & $checkAction
+
+            $script:PowerPlatformEnvironmentSettings.Environment.domain | Should -Be 'contoso-test'
         }
 
         It 'should run unless SkipEnsurePowerPlatformEnvironment is true' {
@@ -377,5 +407,108 @@ Describe 'resolvePowerPlatformEnvironment' {
 
         { & $resolveAction } | Should -Throw "The deployment needs 'ppEnvironment.domain' in the environment's configuration, to find the environment."
         Should -Invoke _findPowerPlatformEnvironment -Times 0
+    }
+}
+
+Describe 'ensurePowerPlatformManagedEnvironment and ensureDataverseAuditSettings' {
+
+    BeforeEach {
+        $script:DeploymentConfig = @{ ppEnvironment = @{ domain = 'contoso-test'; displayName = 'Contoso Test'; type = 'Sandbox'; region = 'unitedkingdom'; language = 1033; currency = 'GBP'; managed = $true; auditEnabled = $false } }
+        $script:PowerPlatformEnvironment = @{ Domain = 'contoso-test'; Id = 'env-1'; Url = 'https://contoso-test.crm11.dynamics.com'; Exists = $true }
+        $PowerPlatformChanges = [System.Collections.Generic.List[object]]::new()
+        $PowerPlatformEnvironmentTimeoutMinutes = 60
+        $PowerPlatformWhatIf = $false
+        $PowerPlatformAllowDestructive = $false
+        Mock Write-Build {}
+        Mock Assert-PowerPlatformManagedEnvironment { [pscustomobject]@{ Changes = @(New-Change -Action Update -Description 'Managed Environment: off to on' -Status Changed) } }
+        Mock Assert-DataverseAuditSettings { [pscustomobject]@{ Changes = @() } }
+        & $checkAction
+    }
+
+    It 'should define both tasks in the Provision stage, with the Init check first, and a run task for each, <name>' -ForEach @(
+        @{ Name = 'ensurePowerPlatformManagedEnvironment'; Run = 'runEnsurePowerPlatformManagedEnvironment'; Skip = 'SkipEnsurePowerPlatformManagedEnvironment' }
+        @{ Name = 'ensureDataverseAuditSettings'; Run = 'runEnsureDataverseAuditSettings'; Skip = 'SkipEnsureDataverseAuditSettings' }
+    ) {
+        $outer = $script:tasks[$name]
+        $outer.After | Should -Be 'ProvisionCore'
+        $outer.Jobs | Should -Be @('readConfiguration', 'checkPowerPlatformEnvironment', $run)
+
+        Set-Variable -Name $skip -Value $false
+        & $outer.If | Should -BeTrue
+        Set-Variable -Name $skip -Value $true
+        & $outer.If | Should -BeFalse
+    }
+
+    It 'should sign pac in for the Managed Environment setting, and make sure that the environment exists first' {
+        $script:tasks['runEnsurePowerPlatformManagedEnvironment'].Jobs[0..4] | Should -Be @('initPowerPlatformSafety', 'connectAzure', 'connectPowerPlatform', 'ensurePowerPlatformEnvironment', 'resolvePowerPlatformEnvironment')
+    }
+
+    It 'should not sign pac in for the audit settings, but make sure that the environment exists first' {
+        $script:tasks['runEnsureDataverseAuditSettings'].Jobs[0..3] | Should -Be @('initPowerPlatformSafety', 'connectAzure', 'ensurePowerPlatformEnvironment', 'resolvePowerPlatformEnvironment')
+        $script:tasks['runEnsureDataverseAuditSettings'].Jobs.Count | Should -Be 5
+    }
+
+    It 'should run the Managed Environment task only when the configuration sets managed, <description>' -ForEach @(
+        @{ Description = 'true'; Managed = $true; Expected = $true }
+        @{ Description = 'false'; Managed = $false; Expected = $true }
+        @{ Description = 'not set'; Managed = $null; Expected = $false }
+    ) {
+        $script:DeploymentConfig.ppEnvironment.managed = $managed
+        & $checkAction
+
+        [bool] (& $script:tasks['runEnsurePowerPlatformManagedEnvironment'].If) | Should -Be $expected
+    }
+
+    It 'should run the audit task only when the configuration sets an audit setting, <description>' -ForEach @(
+        @{ Description = 'auditing off'; Settings = @{ auditEnabled = $false }; Expected = $true }
+        @{ Description = 'only the retention'; Settings = @{ auditEnabled = $null; auditRetentionDays = -1 }; Expected = $true }
+        @{ Description = 'only user access logging off'; Settings = @{ auditEnabled = $null; auditUserAccess = $false }; Expected = $true }
+        @{ Description = 'none'; Settings = @{ auditEnabled = $null }; Expected = $false }
+    ) {
+        foreach ($key in $settings.Keys) { $script:DeploymentConfig.ppEnvironment[$key] = $settings[$key] }
+        & $checkAction
+
+        [bool] (& $script:tasks['runEnsureDataverseAuditSettings'].If) | Should -Be $expected
+    }
+
+    It 'should not run either task when there is no ppEnvironment' {
+        $script:DeploymentConfig = @{}
+        & $checkAction
+
+        [bool] (& $script:tasks['runEnsurePowerPlatformManagedEnvironment'].If) | Should -BeFalse
+        [bool] (& $script:tasks['runEnsureDataverseAuditSettings'].If) | Should -BeFalse
+    }
+
+    It 'should pass the normal-form settings and safeguards to Assert-PowerPlatformManagedEnvironment, and add its changes' {
+        $script:DeploymentConfig.ppEnvironment.managed = 'yes'
+        & $checkAction
+        $PowerPlatformWhatIf = $true
+        $PowerPlatformAllowDestructive = $true
+
+        & ($script:tasks['runEnsurePowerPlatformManagedEnvironment'].Jobs | Where-Object { $_ -is [scriptblock] })
+
+        Should -Invoke Assert-PowerPlatformManagedEnvironment -Times 1 -ParameterFilter { $Environment.managed -eq $true -and $Environment.managed -is [bool] -and !$NewEnvironment -and $AllowDestructive -and $WhatIfMode }
+        $PowerPlatformChanges.Count | Should -Be 1
+        Should -Invoke Write-Build -Times 1 -ParameterFilter { $Text -eq "Updated the Managed Environment setting of the environment 'contoso-test': Managed Environment: off to on" }
+    }
+
+    It 'should pass the URL and settings to Assert-DataverseAuditSettings, and report when the environment already has them' {
+        & ($script:tasks['runEnsureDataverseAuditSettings'].Jobs | Where-Object { $_ -is [scriptblock] })
+
+        Should -Invoke Assert-DataverseAuditSettings -Times 1 -ParameterFilter {
+            $EnvironmentUrl -eq 'https://contoso-test.crm11.dynamics.com' -and $Environment.auditEnabled -eq $false -and !$NewEnvironment -and !$AllowDestructive -and !$WhatIfMode
+        }
+        $PowerPlatformChanges.Count | Should -Be 0
+        Should -Invoke Write-Build -Times 1 -ParameterFilter { $Text -eq "The environment 'contoso-test' already has the audit settings in the configuration" }
+    }
+
+    It 'should tell both functions when the environment would be created in what-if mode' {
+        $script:PowerPlatformEnvironment = @{ Domain = 'contoso-test'; Id = $null; Url = $null; Exists = $false }
+
+        & ($script:tasks['runEnsurePowerPlatformManagedEnvironment'].Jobs | Where-Object { $_ -is [scriptblock] })
+        & ($script:tasks['runEnsureDataverseAuditSettings'].Jobs | Where-Object { $_ -is [scriptblock] })
+
+        Should -Invoke Assert-PowerPlatformManagedEnvironment -Times 1 -ParameterFilter { $NewEnvironment }
+        Should -Invoke Assert-DataverseAuditSettings -Times 1 -ParameterFilter { $NewEnvironment -and !$EnvironmentUrl }
     }
 }

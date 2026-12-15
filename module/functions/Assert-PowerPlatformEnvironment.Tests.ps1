@@ -212,6 +212,12 @@ Describe 'Assert-PowerPlatformEnvironment' {
             Should -Invoke _invokePac -Times 0
         }
 
+        It 'should throw, rather than create the environment, when the configuration gives its URL, even in what-if mode' {
+            { Assert-PowerPlatformEnvironment -Environment (New-Config @{ url = ' https://contoso-test.crm11.dynamics.com ' }) -WhatIfMode } |
+                Should -Throw "'ppEnvironment.url' is 'https://contoso-test.crm11.dynamics.com', but there's no environment with the domain 'contoso-test' that the deployment can see. Check that the deployment's identity can see the environment. To let the deployment create the environment, remove 'ppEnvironment.url'."
+            Should -Invoke _invokePac -Times 0
+        }
+
         It "should throw without '<name>'" -ForEach @(
             @{ Name = 'displayName' }
             @{ Name = 'region' }

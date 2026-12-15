@@ -38,7 +38,12 @@ task findSolutionsToImport -If { !$SkipImportSolutions } -After InitCore -Before
         $artifactsPath = Join-Path $root $artifactsPath
     }
 
-    $environmentUrl = _getPowerPlatformEnvironmentUrl -Environment $script:DeploymentConfig.ppEnvironment
+    # Check 'ppEnvironment.url' now, if the configuration gives it, because 'validatePowerPlatformConfig' can be skipped. The environment might not exist until the Provision stage, so 'resolvePowerPlatformEnvironment' finds its URL later.
+    $null = _getPowerPlatformEnvironmentUrl -Environment $script:DeploymentConfig.ppEnvironment
+    # 'resolvePowerPlatformEnvironment' needs the domain, so check it now too
+    if (!$script:DeploymentConfig.ppEnvironment -or !"$($script:DeploymentConfig.ppEnvironment.domain)".Trim()) {
+        throw "The deployment needs 'ppEnvironment.domain' in the environment's configuration, to find the environment."
+    }
 
     $imports = [System.Collections.Generic.List[hashtable]]::new()
     foreach ($solution in @($solutions)) {
@@ -131,7 +136,6 @@ task findSolutionsToImport -If { !$SkipImportSolutions } -After InitCore -Before
     }
 
     $script:PowerPlatformSolutionImports = @{
-        EnvironmentUrl = $environmentUrl
         TimeoutMinutes = $timeout
         SettingsFolder = $outputFolder
         Imports = $imports.ToArray()
@@ -141,10 +145,31 @@ task findSolutionsToImport -If { !$SkipImportSolutions } -After InitCore -Before
 
 # Synopsis: Signs in, and imports the solutions that 'findSolutionsToImport' found, for 'importSolutions'. It doesn't run in a stage of its own.
 # 'Import-DataverseSolution' reads the installed solution through the Web API, with the Azure sign-in, and imports it with 'pac'. In what-if mode, it doesn't run 'pac', but the task still signs 'pac' in, so that a what-if run checks the sign-in too.
-task runSolutionImports -If { $script:PowerPlatformSolutionImports } connectAzure,connectPowerPlatform,{
+task runSolutionImports -If { $script:PowerPlatformSolutionImports } connectAzure,connectPowerPlatform,resolvePowerPlatformEnvironment,{
 
-    $environmentUrl = $script:PowerPlatformSolutionImports.EnvironmentUrl
+    $environment = $script:PowerPlatformEnvironment
+    $environmentUrl = $environment.Url
     foreach ($import in $script:PowerPlatformSolutionImports.Imports) {
+        # In what-if mode, 'ensurePowerPlatformEnvironment' doesn't create the environment, so there's nothing to read yet
+        if (!$environment.Exists) {
+            if (!$PowerPlatformWhatIf) {
+                throw "The environment '$($environment.Domain)' doesn't exist, so the deployment can't import the solution '$($import.UniqueName)'."
+            }
+            # Apply the safeguards as 'Import-DataverseSolution' does, so that the what-if run shows an import that a real run would stop at
+            $forceOverwrite = $import.Settings.forceOverwrite -eq $true
+            $operation = "import the solution '$($import.UniqueName)' $($import.Version)$($forceOverwrite ? ' with force-overwrite' : '')"
+            $mode = _resolvePowerPlatformChangeMode -Kind ($forceOverwrite ? 'Destructive' : 'Change') -Operation $operation -Environment $script:DeploymentConfig.ppEnvironment -AllowDestructive ($PowerPlatformAllowDestructive -eq $true) -WhatIfMode $true
+            $change = _newPowerPlatformChange -Action ($forceOverwrite ? 'Overwrite' : 'Create') -Target "solution '$($import.UniqueName)'" -Description "version $($import.Version), $($import.PackageType.ToLowerInvariant()), into the new environment" -Mode $mode
+            $PowerPlatformChanges.Add($change)
+            if ($change.Status -eq 'WouldStop') {
+                Write-Build Yellow "What-if: a real run would stop before it imports the solution '$($import.UniqueName)' $($import.Version)"
+            }
+            else {
+                Write-Build Yellow "What-if: would import the solution '$($import.UniqueName)' $($import.Version), $($import.PackageType.ToLowerInvariant()), into the new environment '$($environment.Domain)'"
+            }
+            continue
+        }
+
         $settings = $import.Settings
         # Unmanaged customisations take effect only when they're published. A managed solution's are published by the import.
         $publishChanges = $null -ne $settings.publishChanges ? $settings.publishChanges : ($import.PackageType -eq 'Unmanaged')

@@ -26,7 +26,7 @@ function _testConfigValue {
         - MaxLength: for a String, the most characters it can have.
         - Minimum and Maximum: for an Integer, the smallest and largest values it can have.
         - Properties: for an Object, a hashtable of the schemas of its settings. A setting that isn't in Properties is an error, because it's probably a typing mistake.
-        - Rules: for an Object, scriptblocks that check settings together. Each one receives the Object in its normal form, and returns a message for each problem. They run once each of the Object's settings has a valid value, so that they never see a value that isn't in its normal form. An unknown setting doesn't stop them.
+        - Rules: for an Object or an Array, scriptblocks that check settings together, such as names that must be unique in a list. Each one receives the Object or the list of items in its normal form, and returns a message for each problem. They run once each setting or item has a valid value, so that they never see a value that isn't in its normal form. An unknown setting doesn't stop the rules of an Object.
         - Items: for an Array, the schema of each item.
     .PARAMETER Value
         The value to check.
@@ -179,13 +179,24 @@ function _testConfigValue {
                 $Errors.Add("'$Path' must be a list, such as @( ... ), but it's $(_describeConfigValue $Value).")
                 return $null
             }
+            $errorCount = $Errors.Count
             $index = 0
             $items = foreach ($item in $Value) {
                 _testConfigValue -Value $item -Schema $Schema.Items -Path "$Path[$index]" -Errors $Errors
                 $index++
             }
+            $items = @($items)
+            if ($Errors.Count -eq $errorCount) {
+                foreach ($rule in @($Schema.Rules)) {
+                    if ($rule) {
+                        foreach ($message in @(& $rule $items)) {
+                            if ($message) { $Errors.Add($message) }
+                        }
+                    }
+                }
+            }
             # The comma stops PowerShell from unrolling the list, so that an empty or one-item list stays a list
-            return , @($items)
+            return , $items
         }
 
         default {

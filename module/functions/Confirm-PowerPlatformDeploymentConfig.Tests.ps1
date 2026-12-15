@@ -91,6 +91,16 @@ Describe 'Confirm-PowerPlatformDeploymentConfig' {
             Should -Throw "The deployment configuration for the environment has a problem:`n- 'ppThng' isn't a known Power Platform setting. The known settings are: ppOther, ppThing."
     }
 
+    It 'should report a top-level name that starts with <prefix> but is not in the schema, and not other names that start with entra or dataverse' -ForEach @(
+        @{ Prefix = 'entraGroup'; Name = 'entraGroup' }
+        @{ Prefix = 'dataverseTeam'; Name = 'dataverseTeam' }
+    ) {
+        $config = @{ $name = @(); ppOther = 1; azureTenantId = 'x'; entraAppRegistrations = @(); dataverseConnection = 'x' }
+
+        { Confirm-PowerPlatformDeploymentConfig -DeploymentConfig $config -Schema $testSchema } |
+            Should -Throw "The deployment configuration for the environment has a problem:`n- '$name' isn't a known Power Platform setting. The known settings are: ppOther, ppThing."
+    }
+
     It 'should use the extension schema by default' {
         $config = @{ ppEnvironment = @{ domain = 'contoso-test'; type = 'sandbox'; adoptExisting = 'true' } }
 

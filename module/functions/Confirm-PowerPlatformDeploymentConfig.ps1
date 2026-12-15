@@ -9,7 +9,7 @@ function Confirm-PowerPlatformDeploymentConfig {
     .DESCRIPTION
         Checks each top-level setting that the schema covers, such as 'ppEnvironment', and reports the problems in one error. Checks that compare settings run once each setting has a valid value, so fixing one value can reveal another problem. The function doesn't check the other top-level settings, such as 'azureTenantId', because other extensions own them.
 
-        A setting that the schema doesn't know inside a Power Platform setting is an error, because it's probably a typing mistake. For example, 'ppEnvironment.isProdution' would otherwise leave 'isProduction' false without notice. For the same reason, a top-level name that starts with 'pp' but isn't in the schema, such as 'ppEnviroment', is an error.
+        A setting that the schema doesn't know inside a Power Platform setting is an error, because it's probably a typing mistake. For example, 'ppEnvironment.isProdution' would otherwise leave 'isProduction' false without notice. For the same reason, a top-level name that starts with 'pp', 'entraGroup' or 'dataverseTeam' but isn't in the schema, such as 'ppEnviroment' or 'dataverseTeam', is an error.
 
         The function returns a copy of the configuration. In the copy, each Power Platform setting is in its normal form:
 
@@ -79,10 +79,10 @@ function Confirm-PowerPlatformDeploymentConfig {
         $result[$name] = _testConfigValue -Value $value -Schema $Schema[$name] -Path $name -Errors $errors
     }
 
-    # The Power Platform settings start with 'pp', so a name that does but isn't in the schema is probably a typing mistake
+    # The extension's settings start with 'pp', 'entraGroup' or 'dataverseTeam', so a name that does but isn't in the schema is probably a typing mistake. Other extensions may read other names that start with 'entra' or 'dataverse'.
     $knownNames = @($Schema.Keys | Sort-Object)
     foreach ($key in @($DeploymentConfig.Keys | Sort-Object)) {
-        if ($key -like 'pp*' -and $knownNames -notcontains $key) {
+        if (($key -like 'pp*' -or $key -like 'entraGroup*' -or $key -like 'dataverseTeam*') -and $knownNames -notcontains $key) {
             $errors.Add("'$key' isn't a known Power Platform setting. The known settings are: $($knownNames -join ', ').")
         }
     }

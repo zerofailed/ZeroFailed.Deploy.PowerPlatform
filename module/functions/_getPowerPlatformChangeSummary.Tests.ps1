@@ -55,7 +55,7 @@ Describe '_getPowerPlatformChangeSummary' {
         $lines | Should -BeExactly @(
             'Power Platform changes: 1 that a real run would make, 1 that would stop a real run.'
             "  What if: would update team 'Makers'"
-            "  A real run would stop here, unless 'PowerPlatformAllowDestructive' is true: would overwrite table 'account'"
+            "  A real run would stop here (see the warnings for why): would overwrite table 'account'"
         )
     }
 

@@ -12,7 +12,7 @@ function _getDataverseTableMetadata {
         Returns a hashtable with these keys:
 
         - LogicalName, EntitySetName, PrimaryIdAttribute and OwnershipType, such as 'UserOwned' or 'OrganizationOwned'.
-        - Columns: a hashtable of the columns by logical name, each with Type, ValidForCreate, ValidForUpdate and RequiredLevel.
+        - Columns: a hashtable of the columns by logical name, each with Type, TypeName, ValidForCreate, ValidForUpdate and RequiredLevel. TypeName tells apart the kinds of virtual column, such as 'MultiSelectPicklistType' for a multi-select choice column.
         - Lookups: a hashtable of the lookup columns that a restore can write, by logical name, each with Targets, Required, CanCreate and CanUpdate. Targets maps each table that the lookup can refer to onto the navigation property that sets it. The owner, the owning business unit, user and team, and columns that can't be written aren't in it.
         - FileColumns: the names of the file and image columns, which the restore can't copy yet.
         - ManyToMany: the table's many-to-many relationships, each with SchemaName, Entity1, Entity2, IntersectEntity, Entity1Attribute, Entity2Attribute and Entity1NavigationProperty.
@@ -62,6 +62,7 @@ function _getDataverseTableMetadata {
         $typeName = "$(& $valueOf $attribute['AttributeTypeName'])"
         $columns[$name] = @{
             Type = "$($attribute['AttributeType'])"
+            TypeName = $typeName
             ValidForCreate = $attribute['IsValidForCreate'] -eq $true
             ValidForUpdate = $attribute['IsValidForUpdate'] -eq $true
             RequiredLevel = "$(& $valueOf $attribute['RequiredLevel'])"

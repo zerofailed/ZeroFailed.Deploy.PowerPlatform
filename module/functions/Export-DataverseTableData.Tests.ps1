@@ -6,8 +6,10 @@ BeforeAll {
     # sut
     . $PSCommandPath.Replace('.Tests.ps1', '.ps1')
     . $PSScriptRoot/_writeDataverseJsonFile.ps1
+    . $PSScriptRoot/_assertEmptyExportFolder.ps1
     . $PSScriptRoot/Read-DataverseTableData.ps1
     . $PSScriptRoot/_convertFromDataverseJson.ps1
+    . $PSScriptRoot/_getDataverseExportFiles.ps1
     . $PSScriptRoot/_convertJsonElement.ps1
 
     # Make other functions available for mocking

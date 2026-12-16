@@ -94,10 +94,7 @@ function Export-DataverseTableData {
 
     # Resolve the path as PowerShell does, so that '~' and drives such as 'TestDrive:' work
     $folder = $PSCmdlet.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
-    $isFile = Test-Path -LiteralPath $folder -PathType Leaf
-    if ($isFile -or ((Test-Path -LiteralPath $folder -PathType Container) -and @(Get-ChildItem -LiteralPath $folder -Force -ErrorAction Stop).Count -gt 0)) {
-        throw "The folder '$folder' isn't empty. Export into a new folder, so that the export doesn't mix with other files."
-    }
+    _assertEmptyExportFolder -Folder $folder -Action Export
 
     $plan = Get-DataverseTableLoadOrder -EnvironmentUrl $EnvironmentUrl -Tables @($filters.Keys)
     $headers = @{ Prefer = 'odata.include-annotations="Microsoft.Dynamics.CRM.lookuplogicalname",odata.maxpagesize=5000' }

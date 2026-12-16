@@ -647,7 +647,7 @@ The deployment checks every change before it makes any, so a change that it can'
 
 ## Table data
 
-The extension will export and restore the data of a list of Dataverse tables. It keeps each record's ID, so that systems that refer to records by ID still work. This is in progress: so far, it has the functions that export the data to a folder, read it back and restore it. A later version adds an Azure Blob Storage target, the `dataTables` setting and the tasks.
+The extension will export and restore the data of a list of Dataverse tables. It keeps each record's ID, so that systems that refer to records by ID still work. This is in progress: so far, it has the functions that export the data to a folder, copy an export to and from Azure Blob Storage, read it back and restore it. A later version adds the `dataTables` setting and the tasks.
 
 ### Exporting the data
 
@@ -664,6 +664,17 @@ The folder holds these files, as indented UTF-8 JSON:
 The export writes the manifest last, so a folder without one holds an export that didn't finish. The manifest doesn't record the environment, because an export can end up in source control, such as seed data. Two exports of the same data give the same table files, so source control shows only the records that changed.
 
 `Read-DataverseTableData` reads a folder back, and checks it against the manifest. Its result is the `-Data` of `Import-DataverseTableData`.
+
+### Keeping exports in Azure Blob Storage
+
+`Copy-DataverseTableDataToBlob` uploads an export folder to blobs under a prefix in a container, such as `contoso-prod/2026-12-16T120000Z`, with the same paths as in the folder. `Copy-DataverseTableDataFromBlob` downloads one to an empty folder, for `Read-DataverseTableData`.
+
+- **Sign-in:** both functions use the Azure sign-in from `connectAzure`, and never account keys or SAS tokens. The deployment's identity needs a data role on the storage account or the container: `Storage Blob Data Contributor` to upload, or `Storage Blob Data Reader` to download. Owner and Contributor aren't enough, because they only manage the account.
+- **ADLS Gen2:** the functions use the Blob Storage REST API, which also works on accounts with a hierarchical namespace. Use the account's `.blob.` URL, not its `.dfs.` URL.
+- **Size:** an upload sends each table's file in one request, so the file can be up to 5,000 MiB, and each request can take up to an hour.
+- **Safety:** an upload checks the folder first, and refuses a prefix that already has blobs or is inside another export. Both functions copy the manifest last, so an export without a manifest is a copy that didn't finish.
+
+### Load order
 
 A record can only refer to a record that exists. So a table loads after the tables that its lookups refer to. `Get-DataverseTableLoadOrder` reads the tables' metadata from the target environment through the Dataverse Web API, and sorts them. Tables that could load in either order keep the order of the list.
 
@@ -705,6 +716,8 @@ Other details:
 
 | Name | Description |
 | ---- | ----------- |
+| [`Copy-DataverseTableDataFromBlob`](docs/functions/Copy-DataverseTableDataFromBlob.md) | Downloads a data export from Azure Blob Storage to a folder. |
+| [`Copy-DataverseTableDataToBlob`](docs/functions/Copy-DataverseTableDataToBlob.md) | Uploads a data export from a folder to Azure Blob Storage. |
 | [`Export-DataverseTableData`](docs/functions/Export-DataverseTableData.md) | Exports the records of some Dataverse tables, and the many-to-many relationships between them, to JSON files in a folder. |
 | [`Get-DataverseTableLoadOrder`](docs/functions/Get-DataverseTableLoadOrder.md) | Works out the order in which to restore the data of some Dataverse tables, and which lookups to set in a second pass, from the lookups between the tables. |
 | [`Import-DataverseTableData`](docs/functions/Import-DataverseTableData.md) | Restores the records of some Dataverse tables, with their IDs, lookups, owners, states and many-to-many relationships. |

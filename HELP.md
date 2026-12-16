@@ -647,7 +647,7 @@ The deployment checks every change before it makes any, so a change that it can'
 
 ## Table data
 
-The extension will restore the data of a list of Dataverse tables. It keeps each record's ID, so that systems that refer to records by ID still work. This is in progress: so far, it works out the order in which to load the tables. A later version adds the restore, the export and their tasks.
+The extension will restore the data of a list of Dataverse tables. It keeps each record's ID, so that systems that refer to records by ID still work. This is in progress: so far, it has the functions that restore the data. A later version adds the export, the file format and the tasks.
 
 A record can only refer to a record that exists. So a table loads after the tables that its lookups refer to. `Get-DataverseTableLoadOrder` reads the tables' metadata from the target environment through the Dataverse Web API, and sorts them. Tables that could load in either order keep the order of the list.
 
@@ -662,10 +662,34 @@ Lookups to tables that aren't in the list don't affect the order. The records th
 
 The function also lists the many-to-many relationships between the tables, and the file and image columns, which the restore won't copy.
 
+### Restoring the data
+
+`Import-DataverseTableData` restores the records of a list of tables. It creates each record that doesn't exist, and overwrites each one that does, with an upsert. It leaves alone the records in the environment that aren't in the data. Overwriting records can't be undone, so a restore needs `PowerPlatformAllowDestructive` in every environment.
+
+It works in these steps:
+
+1. It checks the data and the owners, and reads which records exist. It also checks that each record that a lookup or a many-to-many relationship refers to is in the data or in the environment. A problem stops the restore before it writes anything.
+2. It activates each inactive record that the data makes active, because Dataverse doesn't allow changes to some inactive records.
+3. The first pass creates or updates the records, table by table, in the load order, without the lookups that wait for the second pass.
+4. The second pass sets those lookups.
+5. It sets the state (`statecode` and `statuscode`) of each other record that isn't a new active record, because Dataverse creates records active. It skips the records that already have their state.
+6. It adds the many-to-many relationships in the data that the environment doesn't have. It never removes one.
+
+Each step sends its requests in batches of 100. Dataverse saves each batch completely or not at all. When a batch fails, the restore stops, and the batches before it stay saved. The error says which batches Dataverse saved.
+
+Other details:
+
+- **Owners:** each record of a user-owned table gets the owner in the data. The owner needs its `Microsoft.Dynamics.CRM.lookuplogicalname` annotation, which says whether it's a user or a team. An owner map can change an owner's ID, such as for a user whose ID differs in the target. The restore stops when a mapped owner doesn't exist. The default owner replaces an owner that isn't an enabled user, or a team that can own records, in the environment. Without a default owner, the restore stops, and lists the missing owners.
+- **Created on:** a new record keeps its original creation date, through `overriddencreatedon`. Dataverse can't change the date of a record that exists.
+- **Custom logic:** by default, the restore bypasses the environment's custom plugins and workflows, and doesn't start Power Automate flows. So it doesn't send emails or change other records. Bypassing custom logic needs the `prvBypassCustomBusinessLogic` privilege, which the System Administrator role has. Use `-RunCustomLogic` to let them run.
+- **File and image columns:** the restore doesn't copy them yet, and gives a warning for each table that has them.
+- **Closed records:** some tables, such as cases and opportunities, close their records with their own messages, so Dataverse doesn't let the restore set their states. Dataverse also doesn't allow changes to some records once they're closed. A restore of these tables can fail.
+
 ### Functions
 
 | Name | Description |
 | ---- | ----------- |
 | [`Get-DataverseTableLoadOrder`](docs/functions/Get-DataverseTableLoadOrder.md) | Works out the order in which to restore the data of some Dataverse tables, and which lookups to set in a second pass, from the lookups between the tables. |
+| [`Import-DataverseTableData`](docs/functions/Import-DataverseTableData.md) | Restores the records of some Dataverse tables, with their IDs, lookups, owners, states and many-to-many relationships. |
 
 <!-- END_GENERATED_HELP -->

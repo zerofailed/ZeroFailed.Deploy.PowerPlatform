@@ -89,6 +89,7 @@ Describe '_getDataverseTableMetadata' {
             $result.Columns['zfs_productmatchingid'].ValidForUpdate | Should -BeFalse
             $result.Columns['zfs_name'].RequiredLevel | Should -Be 'ApplicationRequired'
             $result.Columns['zfs_productid'].Type | Should -Be 'Lookup'
+            $result.Columns['zfs_photo'].TypeName | Should -Be 'ImageType'
         }
 
         It 'should return the lookups that a restore can write, with the navigation property for each target' {

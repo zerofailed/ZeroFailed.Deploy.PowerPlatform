@@ -645,4 +645,27 @@ The deployment checks every change before it makes any, so a change that it can'
 | [`Assert-DataverseApplicationUser`](docs/functions/Assert-DataverseApplicationUser.md) | Makes sure that a Dataverse application user exists for an Entra ID application, is enabled, and has the security roles in the configuration. |
 | [`Assert-DataverseRolePrivilege`](docs/functions/Assert-DataverseRolePrivilege.md) | Makes sure that a Dataverse security role has the privileges in the configuration, at the depths in the configuration. |
 
+## Table data
+
+The extension will restore the data of a list of Dataverse tables. It keeps each record's ID, so that systems that refer to records by ID still work. This is in progress: so far, it works out the order in which to load the tables. A later version adds the restore, the export and their tasks.
+
+A record can only refer to a record that exists. So a table loads after the tables that its lookups refer to. `Get-DataverseTableLoadOrder` reads the tables' metadata from the target environment through the Dataverse Web API, and sorts them. Tables that could load in either order keep the order of the list.
+
+When the lookups form a cycle, such as two tables with lookups to each other, no order works. The restore then loads the records in two passes. The first pass creates every record, without some of the lookups. The second pass sets those lookups, once every record exists. The function chooses the lookups that wait for the second pass:
+
+- A lookup from a table to itself always waits.
+- In a cycle, it chooses a table on the cycle. It prefers the table that needs the fewest lookups to wait, then the one that the most other tables wait for, then the first in the list.
+- A lookup that Dataverse requires (`SystemRequired`), or can't update, can't wait. When only such lookups could break a cycle, the function stops with an error that names the tables on the cycle.
+- A lookup that Dataverse can only set on a record that exists always waits, and doesn't affect the order.
+
+Lookups to tables that aren't in the list don't affect the order. The records that they refer to must exist in the target environment.
+
+The function also lists the many-to-many relationships between the tables, and the file and image columns, which the restore won't copy.
+
+### Functions
+
+| Name | Description |
+| ---- | ----------- |
+| [`Get-DataverseTableLoadOrder`](docs/functions/Get-DataverseTableLoadOrder.md) | Works out the order in which to restore the data of some Dataverse tables, and which lookups to set in a second pass, from the lookups between the tables. |
+
 <!-- END_GENERATED_HELP -->

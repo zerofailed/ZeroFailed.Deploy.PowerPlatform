@@ -91,16 +91,31 @@ Describe 'Confirm-PowerPlatformDeploymentConfig' {
             Should -Throw "The deployment configuration for the environment has a problem:`n- 'ppThng' isn't a known Power Platform setting. The known settings are: ppOther, ppThing."
     }
 
-    It 'should report a top-level name that starts with <prefix> but is not in the schema, and not other names that start with entra or dataverse' -ForEach @(
+    It 'should report a top-level name that starts with <prefix> but is not in the schema, and not other names that start with entra, dataverse or data' -ForEach @(
         @{ Prefix = 'entraGroup'; Name = 'entraGroup' }
         @{ Prefix = 'dataverseTeam'; Name = 'dataverseTeam' }
         @{ Prefix = 'applicationUser'; Name = 'applicationUser' }
         @{ Prefix = 'rolePrivilege'; Name = 'rolePrivilegeList' }
     ) {
-        $config = @{ $name = @(); ppOther = 1; azureTenantId = 'x'; entraAppRegistrations = @(); dataverseConnection = 'x' }
+        $config = @{ $name = @(); ppOther = 1; azureTenantId = 'x'; entraAppRegistrations = @(); dataverseConnection = 'x'; dataLakeUrl = 'x' }
 
         { Confirm-PowerPlatformDeploymentConfig -DeploymentConfig $config -Schema $testSchema } |
             Should -Throw "The deployment configuration for the environment has a problem:`n- '$name' isn't a known Power Platform setting. The known settings are: ppOther, ppThing."
+    }
+
+    It 'should report a top-level name that differs from a setting only by an s at the end, and not other names' {
+        $config = @{ ppThings = 1; ppOther = 1; dataTable = @(); dataStorages = @{}; dataStorageAccountName = 'x'; dataTablesFolder = 'x' }
+        $schema = @{ ppThing = @{ Type = 'Integer' }; ppOther = @{ Type = 'Integer' }; dataTables = @{ Type = 'Array'; Items = @{ Type = 'String' } }; dataStorage = @{ Type = 'Object'; Properties = @{} } }
+
+        $errors = $null
+        try { Confirm-PowerPlatformDeploymentConfig -DeploymentConfig $config -Schema $schema } catch { $errors = $_.Exception.Message }
+
+        $errors | Should -BeLike "The deployment configuration for the environment has 3 problems:*"
+        $errors | Should -BeLike "*- 'dataStorages' isn't a known Power Platform setting.*"
+        $errors | Should -BeLike "*- 'dataTable' isn't a known Power Platform setting.*"
+        $errors | Should -BeLike "*- 'ppThings' isn't a known Power Platform setting.*"
+        $errors | Should -Not -BeLike '*dataStorageAccountName*'
+        $errors | Should -Not -BeLike '*dataTablesFolder*'
     }
 
     It 'should use the extension schema by default' {

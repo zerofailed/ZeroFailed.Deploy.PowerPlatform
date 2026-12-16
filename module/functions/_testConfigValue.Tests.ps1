@@ -239,6 +239,33 @@ Describe '_testConfigValue' {
             $errors | Should -Be @("'thing' must be a hashtable, such as @{ ... }, but it's the text 'a'.")
         }
 
+        It 'should read text as the setting that ShortForm names' {
+            $short = $schema.Clone()
+            $short.ShortForm = 'name'
+
+            Test-Value -Value ' account ' -Schema $short -Path 'thing'
+
+            $errors | Should -BeNullOrEmpty
+            $result.name | Should -BeExactly 'account'
+            $result.enabled | Should -BeFalse
+        }
+
+        It 'should say that text is allowed when a value with a ShortForm is the wrong type' {
+            $short = $schema.Clone()
+            $short.ShortForm = 'name'
+
+            Test-Value -Value 3 -Schema $short -Path 'thing'
+
+            $errors | Should -Be @("'thing' must be text or a hashtable, such as @{ name = ... }, but it's the number 3.")
+        }
+
+        It 'should check every setting of an object that has a setting named keys' {
+            Test-Value -Value @{ keys = 1; name = 'a' } -Schema $schema -Path 'thing'
+
+            $errors | Should -Be @("'thing.keys' isn't a known setting. The known settings are: enabled, name.")
+            $result.name | Should -Be 'a'
+        }
+
         It 'should report an unknown setting, and list the known settings' {
             Test-Value -Value @{ name = 'a'; enabeld = $true } -Schema $schema -Path 'thing'
 
@@ -358,6 +385,70 @@ Describe '_testConfigValue' {
         }
     }
 
+    Context 'Maps' {
+        BeforeAll {
+            $schema = @{
+                Type = 'Map'
+                KeySchema = @{ Type = 'String'; Pattern = '[a-z]+'; PatternDescription = 'lowercase letters' }
+                Items = @{ Type = 'Integer'; Required = $true }
+            }
+        }
+
+        It 'should return a hashtable with each key trimmed and each value in its normal form' {
+            Test-Value -Value ([ordered]@{ ' a ' = '1'; b = 2 }) -Schema $schema -Path 'map'
+
+            $errors | Should -BeNullOrEmpty
+            $result | Should -BeOfType [hashtable]
+            @($result.Keys | Sort-Object) | Should -BeExactly @('a', 'b')
+            $result.a | Should -Be 1
+            $result.a | Should -BeOfType [int]
+        }
+
+        It 'should accept an empty map' {
+            Test-Value -Value @{} -Schema $schema -Path 'map'
+
+            $errors | Should -BeNullOrEmpty
+            $result.Count | Should -Be 0
+        }
+
+        It 'should check each key and each value, and report every problem' {
+            Test-Value -Value @{ A = 'x'; b = 'x'; c = $null; ' ' = 'x' } -Schema $schema -Path 'map'
+
+            $errors | Should -HaveCount 4
+            $errors | Should -Contain "'map' has the key 'A'. Each key must be lowercase letters."
+            $errors | Should -Contain "'map' has an empty key."
+            $errors | Should -Contain "'map['b']' must be a whole number, but it's the text 'x'."
+            $errors | Should -Contain "'map['c']' is required."
+        }
+
+        It 'should check every key of a map that has a key named keys' {
+            Test-Value -Value @{ keys = 1; B = 2 } -Schema $schema -Path 'map'
+
+            $errors | Should -Be @("'map' has the key 'B'. Each key must be lowercase letters.")
+            $result.keys | Should -Be 1
+        }
+
+        It 'should reject a key that is the same as another once trimmed' {
+            Test-Value -Value ([ordered]@{ 'a' = 1; 'a ' = 2 }) -Schema $schema -Path 'map'
+
+            $errors | Should -Be @("'map' has the key 'a' more than once.")
+        }
+
+        It 'should reject a value that is not a hashtable' {
+            Test-Value -Value @(1) -Schema $schema -Path 'map'
+
+            $errors | Should -Be @("'map' must be a hashtable, such as @{ ... }, but it's a list.")
+        }
+
+        It 'should throw for a Map schema without <Missing>' -ForEach @(
+            @{ Missing = 'Items'; Schema = @{ Type = 'Map'; KeySchema = @{ Type = 'String' } } }
+            @{ Missing = 'a KeySchema'; Schema = @{ Type = 'Map'; Items = @{ Type = 'String' } } }
+            @{ Missing = 'a String KeySchema'; Schema = @{ Type = 'Map'; KeySchema = @{ Type = 'Integer' }; Items = @{ Type = 'String' } } }
+        ) {
+            { Test-Value -Value @{ a = 'b' } -Schema $Schema -Path 'map' } | Should -Throw "The schema for 'map' has the type 'Map', but no Items, or a KeySchema that isn't a String."
+        }
+    }
+
     It 'should throw for an Array schema with no Items' {
         { Test-Value -Value @('a') -Schema @{ Type = 'Array' } -Path 'list' } | Should -Throw "The schema for 'list' has the type 'Array', but no Items."
     }
@@ -369,6 +460,6 @@ Describe '_testConfigValue' {
     }
 
     It 'should throw for a schema with an unknown type' {
-        { Test-Value -Value 'a' -Schema @{ Type = 'Date' } } | Should -Throw "The schema for 'setting' has the type 'Date'. It must be String, Integer, Boolean, Object or Array."
+        { Test-Value -Value 'a' -Schema @{ Type = 'Date' } } | Should -Throw "The schema for 'setting' has the type 'Date'. It must be String, Integer, Boolean, Object, Array or Map."
     }
 }

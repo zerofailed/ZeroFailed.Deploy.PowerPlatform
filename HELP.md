@@ -23,7 +23,7 @@ The `validatePowerPlatformConfig` task checks the settings that this extension r
 - Digits as text become a whole number.
 - Settings that the configuration leaves out have their default value, or `$null`.
 
-Inside a Power Platform setting, a name that the extension doesn't know is an error, because it's probably a typing mistake. So is a top-level name that starts with `pp`, `entraGroup`, `dataverseTeam`, `applicationUser` or `rolePrivilege` but isn't one of the extension's settings, such as `ppEnviroment` or `applicationUser`. The task doesn't check the other top-level settings, such as `azureTenantId`, because other extensions read them.
+Inside a Power Platform setting, a name that the extension doesn't know is an error, because it's probably a typing mistake. So is a top-level name that isn't one of the extension's settings, when it starts with `pp`, `entraGroup`, `dataverseTeam`, `applicationUser` or `rolePrivilege`, such as `ppEnviroment`, or differs from a setting's name only by an `s` at the end, such as `dataTable`. The task doesn't check the other top-level settings, such as `azureTenantId`, because other extensions read them.
 
 ### ppEnvironment
 
@@ -210,6 +210,64 @@ The Power Platform admin center has other names for the depths:
 | `Local`  | Business Unit                  |
 | `Deep`   | Parent: Child Business Units   |
 | `Global` | Organization                   |
+
+### dataTables
+
+The tables that the `exportDataverseData` task exports. Each item is a table's logical name, which exports every record, or a hashtable with `name` and `filter`. See [Table data](#table-data).
+
+```powershell
+# config/common.ps1
+@{
+    dataTables = @(
+        'account'
+        @{ name = 'contoso_product'; filter = 'statecode eq 0' }
+    )
+}
+```
+
+| Name     | Type | Default | Description |
+| -------- | ---- | ------- | ----------- |
+| `name`   | Text |         | Required. The table's logical name, such as `account` or `contoso_product`. The list can have each table once. |
+| `filter` | Text | `$null` | An OData filter that selects the records to export, such as `statecode eq 0`. When it's not set, the export has every record. |
+
+### dataStorage
+
+The Azure Blob Storage container that the `exportDataverseData` task uploads its exports to. The `restoreDataverseData` task uploads its backup there too, and restores from there by default. Without this setting, the exports stay in a folder.
+
+```powershell
+# config/prod.ps1
+@{
+    dataStorage = @{ containerUrl = 'https://contosodata.blob.core.windows.net/backups' }
+}
+```
+
+| Name           | Type | Default | Description |
+| -------------- | ---- | ------- | ----------- |
+| `containerUrl` | Text |         | Required. The container's https URL, with no query string, such as `https://contosodata.blob.core.windows.net/backups`. Use the account's `.blob.` URL, even when it has a hierarchical namespace. |
+| `prefix`       | Text | `$null` | The start of each export's prefix. Each export goes under `<prefix>/<time>`. When it's not set, the prefix is `ppEnvironment.domain`. |
+
+### dataRestore
+
+How the `restoreDataverseData` task gives the restored records to their owners, and whether the environment's custom logic runs. The IDs of users and teams differ in each environment, so these settings use names. A user is its sign-in name, or the client ID of an application user, and a team is its name. The task finds each ID in the target environment.
+
+```powershell
+# config/test.ps1
+@{
+    dataRestore = @{
+        defaultOwner = 'restore@contoso.com'
+        ownerMap = @{
+            '00000000-0000-0000-0000-000000000001' = 'alex@contoso.com'
+            '00000000-0000-0000-0000-000000000002' = @{ team = 'Contoso makers' }
+        }
+    }
+}
+```
+
+| Name             | Type      | Default  | Description |
+| ---------------- | --------- | -------- | ----------- |
+| `defaultOwner`   | Text      | `$null`  | The user that owns the records whose owners aren't in the target environment: a sign-in name, or an application user's client ID. Without it, the restore stops when an owner is missing, and lists the missing owners. |
+| `ownerMap`       | Hashtable | `$null`  | Maps the ID of an owner in the data onto an owner in the target environment of the same kind. Give a user as for `defaultOwner`, or as `@{ user = '...' }`. A team is `@{ team = '<name>' }`. Map the teams that own records, because a team that `ensureDataverseTeams` creates gets a new ID in each environment. |
+| `runCustomLogic` | Boolean   | `$false` | When true, the environment's custom plugins, workflows and Power Automate flows run for the restored records. |
 
 ### Properties
 
@@ -647,7 +705,35 @@ The deployment checks every change before it makes any, so a change that it can'
 
 ## Table data
 
-The extension will export and restore the data of a list of Dataverse tables. It keeps each record's ID, so that systems that refer to records by ID still work. This is in progress: so far, it has the functions that export the data to a folder, copy an export to and from Azure Blob Storage, read it back and restore it. A later version adds the `dataTables` setting and the tasks.
+The extension exports and restores the data of a list of Dataverse tables. It keeps each record's ID, so that systems that refer to records by ID still work. Two tasks do the work, and neither runs in a stage. Run each one on its own, when you need it:
+
+```powershell
+./deploy.ps1 -Tasks exportDataverseData
+
+$env:ZF_DEPLOY_PP_ALLOW_DESTRUCTIVE = 'true'
+$env:ZF_DEPLOY_PP_DATA_RESTORE_PREFIX = 'contoso-prod/20261216T120000Z'
+./deploy.ps1 -Tasks restoreDataverseData
+```
+
+### Running an export
+
+The `exportDataverseData` task exports the tables in [`dataTables`](#datatables) from the environment to a new folder, `<PowerPlatformDataPath>/<domain>/<time>`, such as `_data/contoso-prod/20261216T120000Z`. When the configuration has [`dataStorage`](#datastorage), the task uploads the export to the prefix `<prefix>/<time>` in the container. It then says which prefix to give the restore. The export changes nothing in Power Platform, so in what-if mode it still exports to the folder. It doesn't upload the export, but says where it would.
+
+> **Warning:** an export holds the environment's data. Keep `PowerPlatformDataPath` out of source control, for example by adding `_data/` to `.gitignore`.
+
+### Running a restore
+
+The `restoreDataverseData` task restores one export into the environment. Set `PowerPlatformDataRestorePath` to the export's folder, or `PowerPlatformDataRestorePrefix` to its prefix in Azure Blob Storage. The prefix is in the container of `dataStorage`, unless `PowerPlatformDataRestoreContainerUrl` names another, such as the container of another environment's exports.
+
+The restore overwrites records, so it needs `PowerPlatformAllowDestructive` in every environment, including production. The task works in these steps:
+
+1. Before `connectAzure` signs in, it checks the settings and the safeguards.
+2. It downloads the export, when it's in Blob Storage, to `<PowerPlatformDataPath>/<domain>/<time>-download`, and reads it.
+3. It finds the users in [`dataRestore`](#datarestore) in the environment.
+4. It backs up every record of each table in the export, from the environment, to `<PowerPlatformDataPath>/<domain>/<time>-before-restore`. With `dataStorage`, it uploads the backup to `<prefix>/<time>-before-restore`. It backs up whole tables, because the restore can overwrite any record that has the same ID as a record in the export. When the backup fails, the restore doesn't start.
+5. It restores the export with `Import-DataverseTableData`, as described in [Restoring the data](#restoring-the-data).
+
+A problem in steps 1 to 4 stops the task before it changes anything in the environment. In what-if mode, the task skips the backup, and lists the changes that the restore would make.
 
 ### Exporting the data
 
@@ -667,7 +753,7 @@ The export writes the manifest last, so a folder without one holds an export tha
 
 ### Keeping exports in Azure Blob Storage
 
-`Copy-DataverseTableDataToBlob` uploads an export folder to blobs under a prefix in a container, such as `contoso-prod/2026-12-16T120000Z`, with the same paths as in the folder. `Copy-DataverseTableDataFromBlob` downloads one to an empty folder, for `Read-DataverseTableData`.
+`Copy-DataverseTableDataToBlob` uploads an export folder to blobs under a prefix in a container, such as `contoso-prod/20261216T120000Z`, with the same paths as in the folder. `Copy-DataverseTableDataFromBlob` downloads one to an empty folder, for `Read-DataverseTableData`.
 
 - **Sign-in:** both functions use the Azure sign-in from `connectAzure`, and never account keys or SAS tokens. The deployment's identity needs a data role on the storage account or the container: `Storage Blob Data Contributor` to upload, or `Storage Blob Data Reader` to download. Owner and Contributor aren't enough, because they only manage the account.
 - **ADLS Gen2:** the functions use the Blob Storage REST API, which also works on accounts with a hierarchical namespace. Use the account's `.blob.` URL, not its `.dfs.` URL.
@@ -708,9 +794,27 @@ Other details:
 
 - **Owners:** each record of a user-owned table gets the owner in the data. The owner needs its `Microsoft.Dynamics.CRM.lookuplogicalname` annotation, which says whether it's a user or a team. An owner map can change an owner's ID, such as for a user whose ID differs in the target. The restore stops when a mapped owner doesn't exist. The default owner replaces an owner that isn't an enabled user, or a team that can own records, in the environment. Without a default owner, the restore stops, and lists the missing owners.
 - **Created on:** a new record keeps its original creation date, through `overriddencreatedon`. Dataverse can't change the date of a record that exists.
-- **Custom logic:** by default, the restore bypasses the environment's custom plugins and workflows, and doesn't start Power Automate flows. So it doesn't send emails or change other records. Bypassing custom logic needs the `prvBypassCustomBusinessLogic` privilege, which the System Administrator role has. Use `-RunCustomLogic` to let them run.
+- **Custom logic:** by default, the restore bypasses the environment's custom plugins and workflows, and doesn't start Power Automate flows. So it doesn't send emails or change other records. Bypassing custom logic needs the `prvBypassCustomBusinessLogic` privilege, which the System Administrator role has. Use `-RunCustomLogic`, or `dataRestore.runCustomLogic`, to let them run.
 - **File and image columns:** the restore doesn't copy them yet, and gives a warning for each table that has them.
 - **Closed records:** some tables, such as cases and opportunities, close their records with their own messages, so Dataverse doesn't let the restore set their states. Dataverse also doesn't allow changes to some records once they're closed. A restore of these tables can fail.
+
+### Properties
+
+| Name                                   | Default Value | ENV Override                              | Description |
+| -------------------------------------- | ------------- | ----------------------------------------- | ----------- |
+| `PowerPlatformDataPath`                | `_data`       | `ZF_DEPLOY_PP_DATA_PATH`                  | The folder that the exports, the backups and the downloads go to, each in a subfolder `<domain>/<time>`. A relative path is relative to the deployment script's folder. |
+| `PowerPlatformDataRestorePath`         |               | `ZF_DEPLOY_PP_DATA_RESTORE_PATH`          | The folder of the export that `restoreDataverseData` restores. A relative path is relative to the deployment script's folder. |
+| `PowerPlatformDataRestorePrefix`       |               | `ZF_DEPLOY_PP_DATA_RESTORE_PREFIX`        | The prefix in Azure Blob Storage of the export that `restoreDataverseData` restores, such as `contoso-prod/20261216T120000Z`. |
+| `PowerPlatformDataRestoreContainerUrl` |               | `ZF_DEPLOY_PP_DATA_RESTORE_CONTAINER_URL` | The container of the export in `PowerPlatformDataRestorePrefix`. It applies only with that property. The default is `dataStorage.containerUrl`. |
+
+### Tasks
+
+| Name                        | Description |
+| --------------------------- | ----------- |
+| `exportDataverseData`       | Exports the tables in `dataTables` to a folder, and uploads the export when the configuration has `dataStorage`. Runs only when you ask for it. |
+| `restoreDataverseData`      | Backs up the tables in an export from the environment, and then restores the export. Needs `PowerPlatformAllowDestructive`. Runs only when you ask for it. |
+| `checkDataverseDataExport`  | Checks the settings of `exportDataverseData`, before `connectAzure` signs in. Runs as part of `exportDataverseData`. |
+| `checkDataverseDataRestore` | Checks the settings of `restoreDataverseData`, and the safeguards, before `connectAzure` signs in. Runs as part of `restoreDataverseData`. |
 
 ### Functions
 

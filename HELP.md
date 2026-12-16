@@ -647,7 +647,23 @@ The deployment checks every change before it makes any, so a change that it can'
 
 ## Table data
 
-The extension will restore the data of a list of Dataverse tables. It keeps each record's ID, so that systems that refer to records by ID still work. This is in progress: so far, it has the functions that restore the data. A later version adds the export, the file format and the tasks.
+The extension will export and restore the data of a list of Dataverse tables. It keeps each record's ID, so that systems that refer to records by ID still work. This is in progress: so far, it has the functions that export the data to a folder, read it back and restore it. A later version adds an Azure Blob Storage target, the `dataTables` setting and the tasks.
+
+### Exporting the data
+
+`Export-DataverseTableData` exports a list of tables to a folder, which must be empty or not exist. Each table is a logical name, or a hashtable with `name` and an OData `filter`, such as `"statecode eq 0"`, that selects the records to export. The export reads every column, through the Dataverse Web API. It also exports each many-to-many relationship between two of the tables, with only the associations between exported records.
+
+The folder holds these files, as indented UTF-8 JSON:
+
+| File | Contents |
+| ---- | -------- |
+| `manifest.json` | The format version (1), the time of the export, and the tables and relationships, with their filters and counts. |
+| `tables/<table>.json` | The table's records, sorted by ID, as the Web API returns them. Each lookup has the annotation `Microsoft.Dynamics.CRM.lookuplogicalname`, which names the table that it refers to. |
+| `manyToMany/<relationship>.json` | The relationship's associations, each with the IDs of its two records. |
+
+The export writes the manifest last, so a folder without one holds an export that didn't finish. The manifest doesn't record the environment, because an export can end up in source control, such as seed data. Two exports of the same data give the same table files, so source control shows only the records that changed.
+
+`Read-DataverseTableData` reads a folder back, and checks it against the manifest. Its result is the `-Data` of `Import-DataverseTableData`.
 
 A record can only refer to a record that exists. So a table loads after the tables that its lookups refer to. `Get-DataverseTableLoadOrder` reads the tables' metadata from the target environment through the Dataverse Web API, and sorts them. Tables that could load in either order keep the order of the list.
 
@@ -689,7 +705,9 @@ Other details:
 
 | Name | Description |
 | ---- | ----------- |
+| [`Export-DataverseTableData`](docs/functions/Export-DataverseTableData.md) | Exports the records of some Dataverse tables, and the many-to-many relationships between them, to JSON files in a folder. |
 | [`Get-DataverseTableLoadOrder`](docs/functions/Get-DataverseTableLoadOrder.md) | Works out the order in which to restore the data of some Dataverse tables, and which lookups to set in a second pass, from the lookups between the tables. |
 | [`Import-DataverseTableData`](docs/functions/Import-DataverseTableData.md) | Restores the records of some Dataverse tables, with their IDs, lookups, owners, states and many-to-many relationships. |
+| [`Read-DataverseTableData`](docs/functions/Read-DataverseTableData.md) | Reads the files of a data export from a folder, ready for Import-DataverseTableData. |
 
 <!-- END_GENERATED_HELP -->

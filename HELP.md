@@ -23,7 +23,7 @@ The `validatePowerPlatformConfig` task checks the settings that this extension r
 - Digits as text become a whole number.
 - Settings that the configuration leaves out have their default value, or `$null`.
 
-Inside a Power Platform setting, a name that the extension doesn't know is an error, because it's probably a typing mistake. So is a top-level name that starts with `pp`, `entraGroup` or `dataverseTeam` but isn't one of the extension's settings, such as `ppEnviroment` or `dataverseTeam`. The task doesn't check the other top-level settings, such as `azureTenantId`, because other extensions read them.
+Inside a Power Platform setting, a name that the extension doesn't know is an error, because it's probably a typing mistake. So is a top-level name that starts with `pp`, `entraGroup`, `dataverseTeam`, `applicationUser` or `rolePrivilege` but isn't one of the extension's settings, such as `ppEnviroment` or `applicationUser`. The task doesn't check the other top-level settings, such as `azureTenantId`, because other extensions read them.
 
 ### ppEnvironment
 
@@ -151,6 +151,65 @@ The Dataverse group teams that the `ensureDataverseTeams` task creates, or check
 | `entraGroup`     | Text          |           | Required. The display name of the team's Entra ID security group. It can be a group in `entraGroups`, or a group that exists already. |
 | `membershipType` | Text          | `Members` | Which of the group's users are in the team: `Members`, `Owners`, `Guests` or `MembersAndGuests`. It can't change after the team is created. A group can have one team for each membership type. |
 | `roles`          | List of text  | `$null`   | The names of the team's security roles. The team gets exactly these roles. Removing a role needs `PowerPlatformAllowDestructive`. When it's not set, the deployment doesn't change the team's roles. |
+
+### applicationUsers
+
+The Dataverse application users that the `ensureApplicationUsers` task creates, or checks. An application user lets a service principal or a managed identity, such as a pipeline or a service, sign in to the environment. The application must have a service principal in the environment's tenant.
+
+```powershell
+# config/test.ps1
+@{
+    applicationUsers = @(
+        @{ appId = '00000000-0000-0000-0000-000000000000'; name = 'Contoso pipeline'; roles = @('System Customizer') }
+    )
+}
+```
+
+| Name    | Type         | Default | Description |
+| ------- | ------------ | ------- | ----------- |
+| `appId` | Text         |         | Required. The client ID of the Entra ID application, which is a GUID. No other user in the list can have it. |
+| `name`  | Text         | `$null` | A name for the deployment's messages. Dataverse takes the user's name from the application. |
+| `roles` | List of text | `$null` | The names of the user's security roles. The user gets exactly these roles. Removing a role needs `PowerPlatformAllowDestructive`. When it's not set, the deployment doesn't change the user's roles. |
+
+### rolePrivileges
+
+The privileges that the `ensureRolePrivileges` task gives to security roles, or takes away. Use it for privileges that a solution can't set, such as a privilege of a role that Dataverse supplies. The deployment changes only the privileges in the list, and leaves the role's other privileges alone.
+
+```powershell
+# config/common.ps1
+@{
+    rolePrivileges = @(
+        @{
+            role = 'Contoso Auditor'
+            privileges = @(
+                @{ name = 'prvReadRecordAuditHistory'; depth = 'Global' }
+                @{ name = 'prvDeleteAccount'; depth = 'None' }
+            )
+        }
+    )
+}
+```
+
+| Name         | Type    | Default | Description |
+| ------------ | ------- | ------- | ----------- |
+| `role`       | Text    |         | Required. The name of the security role, up to 100 characters. No other item in the list can have it. |
+| `privileges` | List    |         | Required. The privileges, each with `name` and `depth`. A role can list each privilege once. |
+
+Each privilege has these settings:
+
+| Name    | Type | Default | Description |
+| ------- | ---- | ------- | ----------- |
+| `name`  | Text |         | Required. The privilege's name, such as `prvReadRecordAuditHistory` (view audit history) or `prvReadAccount` (read accounts). |
+| `depth` | Text |         | Required. Which records the privilege applies to: `Basic`, `Local`, `Deep`, `Global` or `None`. `None` removes the privilege from the role. |
+
+The Power Platform admin center has other names for the depths:
+
+| Depth    | Name in the admin center       |
+| -------- | ------------------------------ |
+| `Basic`  | User                           |
+| `Local`  | Business Unit                  |
+| `Deep`   | Parent: Child Business Units   |
+| `Global` | Organization                   |
 
 ### Properties
 
@@ -533,7 +592,7 @@ The deployment's identity needs these permissions:
 | ------------------------------ | ----------- |
 | `ensureEntraSecurityGroups`    | Makes sure that the security groups in `entraGroups` exist. Runs in the `Provision` stage. |
 | `ensureDataverseTeams`         | Makes sure that the group teams in `dataverseTeams` exist, with their security roles. Runs in the `Deploy` stage, after `importSolutions`. |
-| `checkPowerPlatformSecurity`   | Checks the `entraGroups` and `dataverseTeams` settings. Runs in the `Init` stage, before `connectAzure` signs in, unless both tasks are skipped. |
+| `checkPowerPlatformSecurity`   | Checks the `entraGroups`, `dataverseTeams`, `applicationUsers` and `rolePrivileges` settings. Runs in the `Init` stage, before `connectAzure` signs in, unless all four tasks are skipped. |
 | `runEnsureEntraSecurityGroups` | Signs in with `connectAzure`, and calls `Assert-EntraSecurityGroup` for each group. Runs as part of `ensureEntraSecurityGroups`, and only when the configuration has groups. |
 | `runEnsureDataverseTeams`      | Signs in with `connectAzure`, and calls `Assert-DataverseGroupTeam` for each team. Runs as part of `ensureDataverseTeams`, and only when the configuration has teams. |
 
@@ -543,5 +602,47 @@ The deployment's identity needs these permissions:
 | ---- | ----------- |
 | [`Assert-EntraSecurityGroup`](docs/functions/Assert-EntraSecurityGroup.md) | Makes sure that an Entra ID security group exists, with the description in the configuration. |
 | [`Assert-DataverseGroupTeam`](docs/functions/Assert-DataverseGroupTeam.md) | Makes sure that a Dataverse group team exists for an Entra ID security group, with the name and security roles in the configuration. |
+
+## Application users and role privileges
+
+Two more tasks run in the `Deploy` stage, after `importSolutions`, because a role or a privilege may come from a solution. The `ensureApplicationUsers` task makes sure that the application users in [`applicationUsers`](#applicationusers) exist, with their security roles. The `ensureRolePrivileges` task gives the security roles in [`rolePrivileges`](#roleprivileges) the privileges in the configuration. When the configuration has no application users or no roles, the task does nothing, and doesn't sign in. The `checkPowerPlatformSecurity` task checks these settings too.
+
+`Assert-DataverseApplicationUser` finds each application user by the application's client ID, through the Dataverse Web API. It creates a missing user in the root business unit, and enables a disabled user. Then it gives the user the roles in the configuration, in the same way as a team's roles. Removing a role that the configuration doesn't list needs `PowerPlatformAllowDestructive`. The deployment never deletes or disables an application user.
+
+> **Warning:** don't list the deployment's own application in `applicationUsers` without the System Administrator role. With `PowerPlatformAllowDestructive`, the deployment would remove the role from its own user, and the rest of the run, and later runs, would fail.
+
+`Assert-DataverseRolePrivilege` finds each role by its name in the root business unit. Dataverse copies the role's privileges to the role's copy in each child business unit. For each privilege in the configuration, the function compares the depth with the role's current depth:
+
+- A privilege that the role doesn't have is added.
+- A higher depth is set.
+- A lower depth is set only with `PowerPlatformAllowDestructive`, because it takes access away. The function removes the privilege, then adds it at the new depth.
+- The depth `None` removes the privilege, also only with `PowerPlatformAllowDestructive`.
+
+After it makes its changes, the function reads the role's privileges again, and stops the run when a depth isn't the one that it set. A depth that the privilege can't have stops the run, and the error lists the depths that it can have. A role or a privilege that doesn't exist stops the run too. In what-if mode, it gives a warning instead, because a solution that the run would import may add it.
+
+The deployment checks every change before it makes any, so a change that it can't make stops the run before it changes the user or the role. The deployment's identity needs the System Administrator security role in the environment.
+
+### Properties
+
+| Name                         | Default Value | ENV Override                                 | Description |
+| ---------------------------- | ------------- | -------------------------------------------- | ----------- |
+| `SkipEnsureApplicationUsers` | $false        | `ZF_DEPLOY_PP_SKIP_ENSURE_APPLICATION_USERS` | When true, the `ensureApplicationUsers` task doesn't check or create the application users in `applicationUsers`. |
+| `SkipEnsureRolePrivileges`   | $false        | `ZF_DEPLOY_PP_SKIP_ENSURE_ROLE_PRIVILEGES`   | When true, the `ensureRolePrivileges` task doesn't check or change the privileges of the roles in `rolePrivileges`. |
+
+### Tasks
+
+| Name                        | Description |
+| --------------------------- | ----------- |
+| `ensureApplicationUsers`    | Makes sure that the application users in `applicationUsers` exist, are enabled, and have their security roles. Runs in the `Deploy` stage, after `importSolutions`. |
+| `ensureRolePrivileges`      | Makes sure that the roles in `rolePrivileges` have the privileges in the configuration. Runs in the `Deploy` stage, after `importSolutions`. |
+| `runEnsureApplicationUsers` | Signs in with `connectAzure`, and calls `Assert-DataverseApplicationUser` for each application user. Runs as part of `ensureApplicationUsers`, and only when the configuration has application users. |
+| `runEnsureRolePrivileges`   | Signs in with `connectAzure`, and calls `Assert-DataverseRolePrivilege` for each role. Runs as part of `ensureRolePrivileges`, and only when the configuration has roles. |
+
+### Functions
+
+| Name | Description |
+| ---- | ----------- |
+| [`Assert-DataverseApplicationUser`](docs/functions/Assert-DataverseApplicationUser.md) | Makes sure that a Dataverse application user exists for an Entra ID application, is enabled, and has the security roles in the configuration. |
+| [`Assert-DataverseRolePrivilege`](docs/functions/Assert-DataverseRolePrivilege.md) | Makes sure that a Dataverse security role has the privileges in the configuration, at the depths in the configuration. |
 
 <!-- END_GENERATED_HELP -->

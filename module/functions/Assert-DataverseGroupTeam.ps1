@@ -161,51 +161,13 @@ function Assert-DataverseGroupTeam {
         }
     }
     else {
-        $units = _invokeDataverseWebApi @webApi -Method GET -Path "businessunits?`$select=businessunitid&`$filter=_parentbusinessunitid_value eq null" -All
-        $rootUnit = @($units | Where-Object { $_ -is [System.Collections.IDictionary] }) | Select-Object -First 1
-        if (!$rootUnit -or !"$($rootUnit['businessunitid'])") {
-            throw "The Dataverse Web API of $EnvironmentUrl returned no root business unit, so the deployment can't create the team '$name'."
-        }
-        $businessUnitId = "$($rootUnit['businessunitid'])"
+        $businessUnitId = _getDataverseRootBusinessUnitId -EnvironmentUrl $EnvironmentUrl -Purpose "create the team '$name'"
     }
 
-    $toAdd = [System.Collections.Generic.List[object]]::new()
-    $toRemove = [System.Collections.Generic.List[object]]::new()
+    $owner = "the team '$name'"
+    $plan = $null
     if ($null -ne $roleNames) {
-        # Each business unit has its own copy of each role, and a team can only have the roles of its business unit
-        $available = _invokeDataverseWebApi @webApi -Method GET -Path "roles?`$select=roleid,name&`$filter=_businessunitid_value eq $businessUnitId" -All
-        $available = @($available | Where-Object { $_ -is [System.Collections.IDictionary] })
-        $currentIds = @($currentRoles | ForEach-Object { "$($_['roleid'])" })
-        $wantedIds = [System.Collections.Generic.List[string]]::new()
-        foreach ($roleName in $roleNames) {
-            $candidates = @($available | Where-Object { "$($_['name'])" -eq $roleName })
-            if ($candidates.Count -gt 1) {
-                throw "$placeAtStart has $($candidates.Count) security roles named '$roleName' in the team's business unit, so the deployment can't tell which one to give the team '$name'."
-            }
-            if ($candidates.Count -eq 0) {
-                $message = "$placeAtStart has no security role named '$roleName' in the business unit of the team '$name'. Check the name, and that a solution that the deployment imports adds the role."
-                if (!$WhatIfMode) {
-                    throw $message
-                }
-                Write-Warning "$message A real run would stop here if the role still doesn't exist."
-                $toAdd.Add(@{ Id = $null; Name = $roleName })
-                continue
-            }
-            $roleId = "$($candidates[0]['roleid'])"
-            $wantedIds.Add($roleId)
-            if ($currentIds -notcontains $roleId) {
-                $toAdd.Add(@{ Id = $roleId; Name = "$($candidates[0]['name'])" })
-            }
-        }
-        foreach ($role in $currentRoles) {
-            if ($wantedIds -notcontains "$($role['roleid'])") {
-                $toRemove.Add(@{ Id = "$($role['roleid'])"; Name = "$($role['name'])" })
-            }
-        }
-    }
-    foreach ($role in $toRemove) {
-        # Removing a role takes access away from the group's members
-        $role.Mode = _resolvePowerPlatformChangeMode -Kind Destructive -Operation "remove the role '$($role.Name)' from the team '$name' in $place" @modeSettings
+        $plan = _getDataverseRoleChanges -EnvironmentUrl $EnvironmentUrl -BusinessUnitId $businessUnitId -RoleNames $roleNames -CurrentRoles $currentRoles -Owner $owner -Place $place -Environment $Environment -AllowDestructive $AllowDestructive.IsPresent -WhatIfMode $WhatIfMode.IsPresent
     }
 
     try {
@@ -234,19 +196,8 @@ function Assert-DataverseGroupTeam {
             $changes.Add((_newPowerPlatformChange -Action Update -Target $target -Description "name: '$currentName' to '$name'" -Mode $mode))
         }
 
-        $environmentRoot = $toAdd.Count -gt 0 ? (_getDataverseEnvironmentRoot -EnvironmentUrl $EnvironmentUrl) : $null
-        foreach ($role in $toAdd) {
-            $mode = _resolvePowerPlatformChangeMode -Kind Change -Operation "add the role '$($role.Name)' to the team '$name' in $place" @modeSettings
-            if ($mode -eq 'Apply') {
-                $null = _invokeDataverseWebApi @webApi -Method POST -Path "teams($teamId)/teamroles_association/`$ref" -Body @{ '@odata.id' = "$environmentRoot/api/data/v9.2/roles($($role.Id))" }
-            }
-            $changes.Add((_newPowerPlatformChange -Action Update -Target $target -Description "add the role '$($role.Name)'" -Mode $mode))
-        }
-        foreach ($role in $toRemove) {
-            if ($role.Mode -eq 'Apply') {
-                $null = _invokeDataverseWebApi @webApi -Method DELETE -Path "teams($teamId)/teamroles_association($($role.Id))/`$ref"
-            }
-            $changes.Add((_newPowerPlatformChange -Action Update -Target $target -Description "remove the role '$($role.Name)'" -Mode $role.Mode))
+        if ($plan) {
+            _setDataverseRoles -EnvironmentUrl $EnvironmentUrl -EntitySet teams -RecordId $teamId -Relationship teamroles_association -Plan $plan -Owner $owner -Place $place -Target $target -Changes $changes -Environment $Environment -WhatIfMode $WhatIfMode.IsPresent
         }
     }
     catch {

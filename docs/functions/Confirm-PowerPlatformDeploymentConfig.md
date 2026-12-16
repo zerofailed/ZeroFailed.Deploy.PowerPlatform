@@ -34,7 +34,7 @@ The function doesn't check the other top-level settings, such as 'azureTenantId'
 
 A setting that the schema doesn't know inside a Power Platform setting is an error, because it's probably a typing mistake.
 For example, 'ppEnvironment.isProdution' would otherwise leave 'isProduction' false without notice.
-For the same reason, a top-level name that starts with 'pp', 'entraGroup' or 'dataverseTeam' but isn't in the schema, such as 'ppEnviroment' or 'dataverseTeam', is an error.
+For the same reason, a top-level name that starts with 'pp', 'entraGroup', 'dataverseTeam', 'applicationUser' or 'rolePrivilege' but isn't in the schema, such as 'ppEnviroment' or 'applicationUser', is an error.
 
 The function returns a copy of the configuration.
 In the copy, each Power Platform setting is in its normal form:

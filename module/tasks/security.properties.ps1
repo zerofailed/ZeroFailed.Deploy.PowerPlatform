@@ -12,3 +12,9 @@ $EntraGroupsLookupOnly = _getBooleanProperty ZF_DEPLOY_PP_ENTRA_GROUPS_LOOKUP_ON
 
 # Synopsis: When true, the 'ensureDataverseTeams' task doesn't check or create the group teams in 'dataverseTeams'. The default is false.
 $SkipEnsureDataverseTeams = _getBooleanProperty ZF_DEPLOY_PP_SKIP_ENSURE_TEAMS $false
+
+# Synopsis: When true, the 'ensureApplicationUsers' task doesn't check or create the application users in 'applicationUsers'. The default is false.
+$SkipEnsureApplicationUsers = _getBooleanProperty ZF_DEPLOY_PP_SKIP_ENSURE_APPLICATION_USERS $false
+
+# Synopsis: When true, the 'ensureRolePrivileges' task doesn't check or change the privileges of the security roles in 'rolePrivileges'. The default is false.
+$SkipEnsureRolePrivileges = _getBooleanProperty ZF_DEPLOY_PP_SKIP_ENSURE_ROLE_PRIVILEGES $false

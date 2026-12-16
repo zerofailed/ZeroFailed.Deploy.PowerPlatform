@@ -9,6 +9,9 @@ BeforeAll {
     . $PSScriptRoot/_getPowerPlatformEnvironmentSafety.ps1
     . $PSScriptRoot/_newPowerPlatformChange.ps1
     . $PSScriptRoot/_getDataverseEnvironmentRoot.ps1
+    . $PSScriptRoot/_getDataverseRootBusinessUnitId.ps1
+    . $PSScriptRoot/_getDataverseRoleChanges.ps1
+    . $PSScriptRoot/_setDataverseRoles.ps1
 
     # Make other functions available for mocking
     function _invokeDataverseWebApi { param ($EnvironmentUrl, $Method, $Path, $Body, $Headers, [switch] $All) }
@@ -265,7 +268,7 @@ Describe 'Assert-DataverseGroupTeam' {
         It 'should throw when more than one role has the name' {
             Set-Environment -Roles @(@{ roleid = 'r1'; name = 'Environment Maker' }, @{ roleid = 'r2'; name = 'Environment Maker' })
 
-            { Invoke-Assert } | Should -Throw "The environment 'contoso-test' has 2 security roles named 'Environment Maker' in the team's business unit*"
+            { Invoke-Assert } | Should -Throw "The environment 'contoso-test' has 2 security roles named 'Environment Maker' in the business unit of the team 'Makers', so the deployment can't tell which one to give it."
         }
     }
 

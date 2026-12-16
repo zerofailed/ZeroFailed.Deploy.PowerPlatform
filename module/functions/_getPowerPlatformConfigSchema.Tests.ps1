@@ -55,8 +55,8 @@ BeforeAll {
 
 Describe '_getPowerPlatformConfigSchema' {
 
-    It 'should cover ppEnvironment, ppBillingPolicy, ppSolutions, entraGroups and dataverseTeams' {
-        @((_getPowerPlatformConfigSchema).Keys | Sort-Object) | Should -Be @('dataverseTeams', 'entraGroups', 'ppBillingPolicy', 'ppEnvironment', 'ppSolutions')
+    It 'should cover ppEnvironment, ppBillingPolicy, ppSolutions, entraGroups, dataverseTeams, applicationUsers and rolePrivileges' {
+        @((_getPowerPlatformConfigSchema).Keys | Sort-Object) | Should -Be @('applicationUsers', 'dataverseTeams', 'entraGroups', 'ppBillingPolicy', 'ppEnvironment', 'ppSolutions', 'rolePrivileges')
     }
 
     Context 'ppEnvironment' {
@@ -534,6 +534,65 @@ Describe '_getPowerPlatformConfigSchema' {
             )
 
             $errors | Should -Be @("'dataverseTeams' has 2 teams for the group 'Contoso makers' with the membership type 'Members'. A group can have only one team for each membership type.")
+        }
+    }
+
+    Context 'applicationUsers' {
+        It 'should accept a user with a client ID, a name and roles, and a user without roles' {
+            Test-List applicationUsers @(
+                @{ appId = '00000000-0000-0000-0000-00000000000a'; name = 'Contoso pipeline'; roles = @('System Customizer') }
+                @{ appId = '00000000-0000-0000-0000-00000000000B' }
+            )
+
+            $errors | Should -BeNullOrEmpty
+            $result[0].roles | Should -Be @('System Customizer')
+            $result[1].roles | Should -BeNullOrEmpty
+        }
+
+        It 'should reject a user without a client ID, a client ID that is not a GUID and a blank role' {
+            Test-List applicationUsers @(@{ name = 'A' }, @{ appId = 'contoso-pipeline'; roles = @(' ') })
+
+            $errors | Should -HaveCount 3
+            $errors | Should -Contain "'applicationUsers[0].appId' is required."
+            $errors | Where-Object { $_ -like "'applicationUsers``[1``].appId' is 'contoso-pipeline'. It must be the client ID of an Entra ID application*" } | Should -HaveCount 1
+            $errors | Should -Contain "'applicationUsers[1].roles[0]' is required."
+        }
+
+        It 'should reject two users for the same application' {
+            $appId = '00000000-0000-0000-0000-00000000000a'
+            Test-List applicationUsers @(@{ appId = $appId; name = 'A' }, @{ appId = $appId; name = 'B' })
+
+            $errors | Should -Be @("'applicationUsers' has 2 users for the application '$appId'. Each application can have only one application user.")
+        }
+    }
+
+    Context 'rolePrivileges' {
+        It 'should accept a role with privileges, and give each depth the spelling from the schema' {
+            Test-List rolePrivileges @(@{ role = 'Auditor'; privileges = @(@{ name = 'prvReadRecordAuditHistory'; depth = 'global' }, @{ name = 'prvReadAuditSummary'; depth = 'None' }) })
+
+            $errors | Should -BeNullOrEmpty
+            $result[0].privileges[0].depth | Should -BeExactly 'Global'
+        }
+
+        It 'should reject a role without a name or privileges, and a privilege without a name or with an unknown depth' {
+            Test-List rolePrivileges @(@{ privileges = @(@{ depth = 'Organization' }) }, @{ role = 'Auditor' })
+
+            $errors | Should -Contain "'rolePrivileges[0].role' is required."
+            $errors | Should -Contain "'rolePrivileges[0].privileges[0].name' is required."
+            $errors | Should -Contain "'rolePrivileges[0].privileges[0].depth' is 'Organization'. It must be one of: Basic, Local, Deep, Global, None."
+            $errors | Should -Contain "'rolePrivileges[1].privileges' is required."
+        }
+
+        It 'should reject a role that is listed twice, and a privilege that is listed twice for a role' {
+            Test-List rolePrivileges @(
+                @{ role = 'Auditor'; privileges = @(@{ name = 'prvA'; depth = 'Global' }, @{ name = 'prvA'; depth = 'Local' }) }
+                @{ role = 'auditor'; privileges = @(@{ name = 'prvB'; depth = 'Global' }) }
+                @{ role = 'Reader'; privileges = @(@{ name = 'prvA'; depth = 'Global' }) }
+            )
+
+            $errors | Should -HaveCount 2
+            $errors | Should -Contain "'rolePrivileges' has 2 items for the role 'Auditor'. List each role once, with all its privileges."
+            $errors | Should -Contain "'rolePrivileges' lists the privilege 'prvA' 2 times for the role 'Auditor'. List each privilege once."
         }
     }
 }

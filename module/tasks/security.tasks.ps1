@@ -8,32 +8,48 @@
 # InvokeBuild checks a task's condition before it runs the task's dependencies, so this condition can't read the configuration. 'runEnsureEntraSecurityGroups' runs only when 'checkPowerPlatformSecurity' found groups.
 task ensureEntraSecurityGroups -If { !$SkipEnsureEntraSecurityGroups } -After ProvisionCore readConfiguration,checkPowerPlatformSecurity,runEnsureEntraSecurityGroups
 
-# Synopsis: Checks the 'entraGroups' and 'dataverseTeams' settings. It runs in the Init stage, before 'connectAzure' signs in, so that a mistake stops the deployment before it changes anything.
+# Synopsis: Checks the 'entraGroups', 'dataverseTeams', 'applicationUsers' and 'rolePrivileges' settings. It runs in the Init stage, before 'connectAzure' signs in, so that a mistake stops the deployment before it changes anything.
 # '-Before connectAzure' makes it run before the sign-in. '-After InitCore' makes it run when 'connectAzure' is skipped, because a skipped task skips its dependencies too. The tasks in this file depend on it as well, for a run that skips the Init stage.
-task checkPowerPlatformSecurity -If { !$SkipEnsureEntraSecurityGroups -or !$SkipEnsureDataverseTeams } -After InitCore -Before connectAzure readConfiguration,{
+task checkPowerPlatformSecurity -If { !$SkipEnsureEntraSecurityGroups -or !$SkipEnsureDataverseTeams -or !$SkipEnsureApplicationUsers -or !$SkipEnsureRolePrivileges } -After InitCore -Before connectAzure readConfiguration,{
 
     $script:PowerPlatformSecuritySettings = $null
     $config = $script:DeploymentConfig ? $script:DeploymentConfig : @{}
-    if (!$config.entraGroups -and !$config.dataverseTeams) {
+    if (!$config.entraGroups -and !$config.dataverseTeams -and !$config.applicationUsers -and !$config.rolePrivileges) {
         return
     }
 
     # Apply the defaults and normal forms again, because 'validatePowerPlatformConfig' doesn't run when 'SkipValidatePowerPlatformConfig' is true
     $schema = _getPowerPlatformConfigSchema
     $errors = [System.Collections.Generic.List[string]]::new()
-    $groups = $config.entraGroups ? (_testConfigValue -Value $config.entraGroups -Schema $schema.entraGroups -Path 'entraGroups' -Errors $errors) : @()
-    $teams = $config.dataverseTeams ? (_testConfigValue -Value $config.dataverseTeams -Schema $schema.dataverseTeams -Path 'dataverseTeams' -Errors $errors) : @()
-    if (!$SkipEnsureDataverseTeams -and @($teams).Count -gt 0) {
-        $environment = $config.ppEnvironment
-        if (!$environment -or !"$($environment.domain)".Trim()) {
-            $errors.Add("'dataverseTeams' needs 'ppEnvironment.domain', to find the environment that the teams are in.")
+    $settings = [ordered]@{}
+    foreach ($name in 'entraGroups', 'dataverseTeams', 'applicationUsers', 'rolePrivileges') {
+        # The function returns a list as one object, so assign it before making it an array
+        $value = $config[$name] ? (_testConfigValue -Value $config[$name] -Schema $schema[$name] -Path $name -Errors $errors) : @()
+        $settings[$name] = @($value)
+    }
+
+    # The Dataverse settings need the environment
+    $needsEnvironment = @(
+        @{ Name = 'dataverseTeams'; Skip = $SkipEnsureDataverseTeams; Things = 'teams' }
+        @{ Name = 'applicationUsers'; Skip = $SkipEnsureApplicationUsers; Things = 'application users' }
+        @{ Name = 'rolePrivileges'; Skip = $SkipEnsureRolePrivileges; Things = 'security roles' }
+    )
+    $environment = $config.ppEnvironment
+    foreach ($setting in $needsEnvironment) {
+        if (!$setting.Skip -and $settings[$setting.Name].Count -gt 0 -and (!$environment -or !"$($environment.domain)".Trim())) {
+            $errors.Add("'$($setting.Name)' needs 'ppEnvironment.domain', to find the environment that the $($setting.Things) are in.")
         }
     }
     if ($errors.Count -gt 0) {
-        throw "The 'entraGroups' and 'dataverseTeams' settings have problems:`n$(($errors | ForEach-Object { "- $_" }) -join "`n")"
+        throw "The security settings have problems:`n$(($errors | ForEach-Object { "- $_" }) -join "`n")"
     }
 
-    $script:PowerPlatformSecuritySettings = @{ Groups = @($groups); Teams = @($teams) }
+    $script:PowerPlatformSecuritySettings = @{
+        Groups = $settings.entraGroups
+        Teams = $settings.dataverseTeams
+        ApplicationUsers = $settings.applicationUsers
+        RolePrivileges = $settings.rolePrivileges
+    }
 }
 
 # Synopsis: Signs in, and runs 'Assert-EntraSecurityGroup' for each group in 'entraGroups', for 'ensureEntraSecurityGroups'. It runs only when the configuration has groups.
@@ -111,5 +127,72 @@ task runEnsureDataverseTeams -If { $script:PowerPlatformSecuritySettings -and @(
             throw
         }
         _writePowerPlatformObjectChanges -Changes $result.Changes -Subject $subject -Unchanged "The team '$($result.Name)' in the environment '$($environment.Domain)' matches the configuration" -List $PowerPlatformChanges
+    }
+}
+
+# Synopsis: Makes sure that the Dataverse application users in 'applicationUsers' exist, are enabled, and have the security roles in the configuration. It runs in the Deploy stage, after 'importSolutions', because a user's roles may come from a solution.
+task ensureApplicationUsers -If { !$SkipEnsureApplicationUsers } -After DeployCore readConfiguration,checkPowerPlatformSecurity,runEnsureApplicationUsers
+
+# Synopsis: Signs in, and runs 'Assert-DataverseApplicationUser' for each user in 'applicationUsers', for 'ensureApplicationUsers'. It runs only when the configuration has application users.
+# It depends on 'importSolutions', so that the solutions' roles exist before it gives them to the users.
+task runEnsureApplicationUsers -If { $script:PowerPlatformSecuritySettings -and @($script:PowerPlatformSecuritySettings.ApplicationUsers).Count -gt 0 } initPowerPlatformSafety,connectAzure,ensurePowerPlatformEnvironment,resolvePowerPlatformEnvironment,importSolutions,{
+
+    $environment = $script:PowerPlatformEnvironment
+    foreach ($user in $script:PowerPlatformSecuritySettings.ApplicationUsers) {
+        # The same name as the function's messages use
+        $appId = "$($user.appId)".Trim()
+        $label = "$($user.name)".Trim()
+        $label = $label ? "$label ($appId)" : $appId
+        $subject = "the application user '$label' in the environment '$($environment.Domain)'"
+
+        $splat = @{
+            EnvironmentUrl = $environment.Url
+            ApplicationUser = $user
+            Environment = $script:DeploymentConfig.ppEnvironment
+            NewEnvironment = !$environment.Exists
+            AllowDestructive = $PowerPlatformAllowDestructive -eq $true
+            WhatIfMode = $PowerPlatformWhatIf -eq $true
+        }
+        try {
+            $result = Assert-DataverseApplicationUser @splat
+        }
+        catch {
+            # Report the changes that the function made before the error
+            _writePowerPlatformObjectChanges -Changes $_.Exception.Data['PowerPlatformChanges'] -Subject $subject -List $PowerPlatformChanges
+            throw
+        }
+        _writePowerPlatformObjectChanges -Changes $result.Changes -Subject $subject -Unchanged "The application user '$($result.Name)' in the environment '$($environment.Domain)' matches the configuration" -List $PowerPlatformChanges
+    }
+}
+
+# Synopsis: Makes sure that the security roles in 'rolePrivileges' have the privileges in the configuration, at the depths in the configuration. It runs in the Deploy stage, after 'importSolutions', because a role or a privilege may come from a solution.
+task ensureRolePrivileges -If { !$SkipEnsureRolePrivileges } -After DeployCore readConfiguration,checkPowerPlatformSecurity,runEnsureRolePrivileges
+
+# Synopsis: Signs in, and runs 'Assert-DataverseRolePrivilege' for each role in 'rolePrivileges', for 'ensureRolePrivileges'. It runs only when the configuration has roles.
+# It depends on 'importSolutions', so that the solutions' roles and tables exist before it changes the roles' privileges.
+task runEnsureRolePrivileges -If { $script:PowerPlatformSecuritySettings -and @($script:PowerPlatformSecuritySettings.RolePrivileges).Count -gt 0 } initPowerPlatformSafety,connectAzure,ensurePowerPlatformEnvironment,resolvePowerPlatformEnvironment,importSolutions,{
+
+    $environment = $script:PowerPlatformEnvironment
+    foreach ($rolePrivilege in $script:PowerPlatformSecuritySettings.RolePrivileges) {
+        $roleName = "$($rolePrivilege.role)".Trim()
+        $subject = "the role '$roleName' in the environment '$($environment.Domain)'"
+
+        $splat = @{
+            EnvironmentUrl = $environment.Url
+            RolePrivilege = $rolePrivilege
+            Environment = $script:DeploymentConfig.ppEnvironment
+            NewEnvironment = !$environment.Exists
+            AllowDestructive = $PowerPlatformAllowDestructive -eq $true
+            WhatIfMode = $PowerPlatformWhatIf -eq $true
+        }
+        try {
+            $result = Assert-DataverseRolePrivilege @splat
+        }
+        catch {
+            # Report the changes that the function made before the error
+            _writePowerPlatformObjectChanges -Changes $_.Exception.Data['PowerPlatformChanges'] -Subject $subject -List $PowerPlatformChanges
+            throw
+        }
+        _writePowerPlatformObjectChanges -Changes $result.Changes -Subject $subject -Unchanged "The privileges of the role '$roleName' in the environment '$($environment.Domain)' match the configuration" -List $PowerPlatformChanges
     }
 }

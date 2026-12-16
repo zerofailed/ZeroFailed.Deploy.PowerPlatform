@@ -94,6 +94,8 @@ Describe 'Confirm-PowerPlatformDeploymentConfig' {
     It 'should report a top-level name that starts with <prefix> but is not in the schema, and not other names that start with entra or dataverse' -ForEach @(
         @{ Prefix = 'entraGroup'; Name = 'entraGroup' }
         @{ Prefix = 'dataverseTeam'; Name = 'dataverseTeam' }
+        @{ Prefix = 'applicationUser'; Name = 'applicationUser' }
+        @{ Prefix = 'rolePrivilege'; Name = 'rolePrivilegeList' }
     ) {
         $config = @{ $name = @(); ppOther = 1; azureTenantId = 'x'; entraAppRegistrations = @(); dataverseConnection = 'x' }
 

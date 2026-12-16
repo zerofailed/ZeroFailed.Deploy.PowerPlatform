@@ -33,6 +33,8 @@ BeforeAll {
     # Make other functions available for mocking
     function Assert-EntraSecurityGroup { param ($Group, [switch] $LookupOnly, [switch] $WhatIfMode) }
     function Assert-DataverseGroupTeam { param ($EnvironmentUrl, $Team, $GroupId, $Environment, [switch] $NewEnvironment, [switch] $AllowDestructive, [switch] $WhatIfMode) }
+    function Assert-DataverseApplicationUser { param ($EnvironmentUrl, $ApplicationUser, $Environment, [switch] $NewEnvironment, [switch] $AllowDestructive, [switch] $WhatIfMode) }
+    function Assert-DataverseRolePrivilege { param ($EnvironmentUrl, $RolePrivilege, $Environment, [switch] $NewEnvironment, [switch] $AllowDestructive, [switch] $WhatIfMode) }
     function _findEntraSecurityGroup { param ($Name) }
     . (Join-Path $PSScriptRoot '../functions/_getPowerPlatformConfigSchema.ps1')
     . (Join-Path $PSScriptRoot '../functions/_testConfigValue.ps1')
@@ -51,6 +53,12 @@ BeforeAll {
     $checkAction = $checkTask.Jobs | Where-Object { $_ -is [scriptblock] }
     $groupsAction = $runGroupsTask.Jobs | Where-Object { $_ -is [scriptblock] }
     $teamsAction = $runTeamsTask.Jobs | Where-Object { $_ -is [scriptblock] }
+    $usersTask = $script:tasks['ensureApplicationUsers']
+    $privilegesTask = $script:tasks['ensureRolePrivileges']
+    $runUsersTask = $script:tasks['runEnsureApplicationUsers']
+    $runPrivilegesTask = $script:tasks['runEnsureRolePrivileges']
+    $usersAction = $runUsersTask.Jobs | Where-Object { $_ -is [scriptblock] }
+    $privilegesAction = $runPrivilegesTask.Jobs | Where-Object { $_ -is [scriptblock] }
 
     $groupId = '11111111-1111-1111-1111-111111111111'
 
@@ -64,15 +72,17 @@ Describe 'Security properties' {
 
     BeforeEach {
         $script:environmentVariables = @{}
-        Remove-Variable SkipEnsureEntraSecurityGroups, EntraGroupsLookupOnly, SkipEnsureDataverseTeams -ErrorAction Ignore
+        Remove-Variable SkipEnsureEntraSecurityGroups, EntraGroupsLookupOnly, SkipEnsureDataverseTeams, SkipEnsureApplicationUsers, SkipEnsureRolePrivileges -ErrorAction Ignore
     }
 
-    It 'should ensure groups and teams, and be able to create groups, by default' {
+    It 'should ensure groups, teams, application users and role privileges, and be able to create groups, by default' {
         . (Join-Path $PSScriptRoot 'security.properties.ps1')
 
         $SkipEnsureEntraSecurityGroups | Should -BeFalse
         $EntraGroupsLookupOnly | Should -BeFalse
         $SkipEnsureDataverseTeams | Should -BeFalse
+        $SkipEnsureApplicationUsers | Should -BeFalse
+        $SkipEnsureRolePrivileges | Should -BeFalse
     }
 
     It 'should read the properties from their environment variables' {
@@ -80,6 +90,8 @@ Describe 'Security properties' {
             ZF_DEPLOY_PP_SKIP_ENSURE_ENTRA_GROUPS = 'true'
             ZF_DEPLOY_PP_ENTRA_GROUPS_LOOKUP_ONLY = 'yes'
             ZF_DEPLOY_PP_SKIP_ENSURE_TEAMS = '1'
+            ZF_DEPLOY_PP_SKIP_ENSURE_APPLICATION_USERS = 'true'
+            ZF_DEPLOY_PP_SKIP_ENSURE_ROLE_PRIVILEGES = 'true'
         }
 
         . (Join-Path $PSScriptRoot 'security.properties.ps1')
@@ -87,16 +99,20 @@ Describe 'Security properties' {
         $SkipEnsureEntraSecurityGroups | Should -BeTrue
         $EntraGroupsLookupOnly | Should -BeTrue
         $SkipEnsureDataverseTeams | Should -BeTrue
+        $SkipEnsureApplicationUsers | Should -BeTrue
+        $SkipEnsureRolePrivileges | Should -BeTrue
     }
 }
 
-Describe 'ensureEntraSecurityGroups and ensureDataverseTeams' {
+Describe 'The security tasks' {
 
     BeforeEach {
         $script:DeploymentConfig = @{
             ppEnvironment = @{ domain = 'contoso-test'; type = 'Sandbox'; isProduction = $false }
             entraGroups = @(@{ name = 'Contoso makers'; description = 'Makers' })
             dataverseTeams = @(@{ name = 'Makers'; entraGroup = 'Contoso makers'; roles = @('Environment Maker') })
+            applicationUsers = @(@{ appId = '33333333-3333-3333-3333-333333333333'; name = 'Contoso pipeline'; roles = @('System Customizer') })
+            rolePrivileges = @(@{ role = 'Auditor'; privileges = @(@{ name = 'prvReadRecordAuditHistory'; depth = 'global' }) })
         }
         $script:PowerPlatformEnvironment = @{ Domain = 'contoso-test'; Id = 'env-1'; Url = 'https://contoso-test.crm11.dynamics.com'; Exists = $true }
         $script:EntraSecurityGroups = $null
@@ -106,11 +122,15 @@ Describe 'ensureEntraSecurityGroups and ensureDataverseTeams' {
         $SkipEnsureEntraSecurityGroups = $false
         $SkipEnsureDataverseTeams = $false
         $EntraGroupsLookupOnly = $false
+        $SkipEnsureApplicationUsers = $false
+        $SkipEnsureRolePrivileges = $false
         Mock Write-Build {}
         Mock Write-Warning {}
         Mock Assert-EntraSecurityGroup { [pscustomobject]@{ Name = "$($Group.name)".Trim(); Id = $groupId; Exists = $true; Changes = @() } }
         Mock Assert-DataverseGroupTeam { [pscustomobject]@{ Name = $Team.name; Id = 't1'; Changes = @() } }
         Mock _findEntraSecurityGroup { @{ id = 'found-id'; displayName = $Name } }
+        Mock Assert-DataverseApplicationUser { [pscustomobject]@{ Name = "$($ApplicationUser.name) ($($ApplicationUser.appId))"; Id = 'u1'; Changes = @() } }
+        Mock Assert-DataverseRolePrivilege { [pscustomobject]@{ Name = $RolePrivilege.role; Id = 'r1'; Changes = @() } }
     }
 
     Context 'Task definitions' {
@@ -125,6 +145,13 @@ Describe 'ensureEntraSecurityGroups and ensureDataverseTeams' {
             $teamsTask.Jobs | Should -Be @('readConfiguration', 'checkPowerPlatformSecurity', 'runEnsureDataverseTeams')
         }
 
+        It 'should ensure the application users and role privileges after DeployCore, reading the configuration and checking the settings first' {
+            $usersTask.After | Should -Be 'DeployCore'
+            $usersTask.Jobs | Should -Be @('readConfiguration', 'checkPowerPlatformSecurity', 'runEnsureApplicationUsers')
+            $privilegesTask.After | Should -Be 'DeployCore'
+            $privilegesTask.Jobs | Should -Be @('readConfiguration', 'checkPowerPlatformSecurity', 'runEnsureRolePrivileges')
+        }
+
         It 'should check the settings in the Init stage, after reading the configuration and before connectAzure signs in' {
             $checkTask.After | Should -Be 'InitCore'
             $checkTask.Before | Should -Be 'connectAzure'
@@ -132,18 +159,23 @@ Describe 'ensureEntraSecurityGroups and ensureDataverseTeams' {
             $checkTask.Jobs[0] | Should -Be 'readConfiguration'
         }
 
-        It 'should run each task unless it is skipped, and check the settings unless both are, when <description>' -ForEach @(
-            @{ Description = 'neither is skipped'; Groups = $false; Teams = $false }
-            @{ Description = 'the groups are skipped'; Groups = $true; Teams = $false }
-            @{ Description = 'the teams are skipped'; Groups = $false; Teams = $true }
-            @{ Description = 'both are skipped'; Groups = $true; Teams = $true }
+        It 'should run each task unless it is skipped, and check the settings unless all are, when <description>' -ForEach @(
+            @{ Description = 'none is skipped'; Groups = $false; Teams = $false; Users = $false; Privileges = $false }
+            @{ Description = 'the groups are skipped'; Groups = $true; Teams = $false; Users = $false; Privileges = $false }
+            @{ Description = 'only the role privileges are not skipped'; Groups = $true; Teams = $true; Users = $true; Privileges = $false }
+            @{ Description = 'only the application users are not skipped'; Groups = $true; Teams = $true; Users = $false; Privileges = $true }
+            @{ Description = 'all are skipped'; Groups = $true; Teams = $true; Users = $true; Privileges = $true }
         ) {
             $SkipEnsureEntraSecurityGroups = $groups
             $SkipEnsureDataverseTeams = $teams
+            $SkipEnsureApplicationUsers = $users
+            $SkipEnsureRolePrivileges = $privileges
 
             [bool] (& $groupsTask.If) | Should -Be (!$groups)
             [bool] (& $teamsTask.If) | Should -Be (!$teams)
-            [bool] (& $checkTask.If) | Should -Be (!($groups -and $teams))
+            [bool] (& $usersTask.If) | Should -Be (!$users)
+            [bool] (& $privilegesTask.If) | Should -Be (!$privileges)
+            [bool] (& $checkTask.If) | Should -Be (!($groups -and $teams -and $users -and $privileges))
         }
 
         It 'should sign in before it ensures the groups' {
@@ -156,9 +188,25 @@ Describe 'ensureEntraSecurityGroups and ensureDataverseTeams' {
             $runTeamsTask.Jobs[0..5] | Should -Be @('initPowerPlatformSafety', 'connectAzure', 'ensurePowerPlatformEnvironment', 'resolvePowerPlatformEnvironment', 'ensureEntraSecurityGroups', 'importSolutions')
         }
 
+        It 'should ensure the application users and role privileges after the environment and the solution imports' {
+            foreach ($runTask in $runUsersTask, $runPrivilegesTask) {
+                $runTask.Jobs.Count | Should -Be 6
+                $runTask.Jobs[0..4] | Should -Be @('initPowerPlatformSafety', 'connectAzure', 'ensurePowerPlatformEnvironment', 'resolvePowerPlatformEnvironment', 'importSolutions')
+            }
+        }
+
         It 'should run each run task only when the configuration has its items' {
             & $checkAction
             & $runGroupsTask.If | Should -BeTrue
+            & $runTeamsTask.If | Should -BeTrue
+            & $runUsersTask.If | Should -BeTrue
+            & $runPrivilegesTask.If | Should -BeTrue
+
+            $script:DeploymentConfig.Remove('applicationUsers')
+            $script:DeploymentConfig.Remove('rolePrivileges')
+            & $checkAction
+            & $runUsersTask.If | Should -BeFalse
+            & $runPrivilegesTask.If | Should -BeFalse
             & $runTeamsTask.If | Should -BeTrue
 
             $script:DeploymentConfig.Remove('entraGroups')
@@ -186,21 +234,36 @@ Describe 'ensureEntraSecurityGroups and ensureDataverseTeams' {
 
             $script:PowerPlatformSecuritySettings.Groups[0].name | Should -Be 'Contoso makers'
             $script:PowerPlatformSecuritySettings.Teams[0].membershipType | Should -BeExactly 'Owners'
+            $script:PowerPlatformSecuritySettings.RolePrivileges[0].privileges[0].depth | Should -BeExactly 'Global'
         }
 
         It 'should throw, listing the problems, when <description>' -ForEach @(
             @{ Description = 'a group has no name'; Change = { $script:DeploymentConfig.entraGroups = @(@{ description = 'x' }) }; Expected = "*- 'entraGroups``[0``].name' is required.*" }
             @{ Description = 'two teams have the same name'; Change = { $script:DeploymentConfig.dataverseTeams = @(@{ name = 'A'; entraGroup = 'G1' }, @{ name = 'A'; entraGroup = 'G2' }) }; Expected = "*- 'dataverseTeams' has 2 teams named 'A'.*" }
             @{ Description = 'there are teams but no environment domain'; Change = { $script:DeploymentConfig.Remove('ppEnvironment') }; Expected = "*- 'dataverseTeams' needs 'ppEnvironment.domain', to find the environment that the teams are in.*" }
+            @{ Description = 'there are application users but no environment domain'; Change = { $script:DeploymentConfig.Remove('ppEnvironment') }; Expected = "*- 'applicationUsers' needs 'ppEnvironment.domain', to find the environment that the application users are in.*" }
+            @{ Description = 'there are role privileges but no environment domain'; Change = { $script:DeploymentConfig.Remove('ppEnvironment') }; Expected = "*- 'rolePrivileges' needs 'ppEnvironment.domain', to find the environment that the security roles are in.*" }
+            @{ Description = 'an application user has no client ID'; Change = { $script:DeploymentConfig.applicationUsers = @(@{ name = 'x' }) }; Expected = "*- 'applicationUsers``[0``].appId' is required.*" }
+            @{ Description = 'a privilege has an unknown depth'; Change = { $script:DeploymentConfig.rolePrivileges = @(@{ role = 'Auditor'; privileges = @(@{ name = 'prvA'; depth = 'All' }) }) }; Expected = "*- 'rolePrivileges``[0``].privileges``[0``].depth' is 'All'.*" }
         ) {
             & $change
 
-            { & $checkAction } | Should -Throw "The 'entraGroups' and 'dataverseTeams' settings have problems:*$expected"
+            { & $checkAction } | Should -Throw "The security settings have problems:*$expected"
         }
 
-        It 'should not need the environment domain when the teams are skipped' {
+        It 'should check the settings when only the application users are in the configuration' {
+            $script:DeploymentConfig = @{ ppEnvironment = @{ domain = 'contoso-test' }; applicationUsers = @(@{ appId = '33333333-3333-3333-3333-333333333333' }) }
+
+            & $checkAction
+
+            $script:PowerPlatformSecuritySettings.ApplicationUsers | Should -HaveCount 1
+        }
+
+        It 'should not need the environment domain when the Dataverse tasks are skipped' {
             $script:DeploymentConfig.Remove('ppEnvironment')
             $SkipEnsureDataverseTeams = $true
+            $SkipEnsureApplicationUsers = $true
+            $SkipEnsureRolePrivileges = $true
 
             { & $checkAction } | Should -Not -Throw
         }
@@ -333,6 +396,72 @@ Describe 'ensureEntraSecurityGroups and ensureDataverseTeams' {
 
             $PowerPlatformChanges.Count | Should -Be 1
             Should -Invoke Write-Build -Times 1 -ParameterFilter { $Text -eq "What-if: a real run would stop at the team 'Makers' in the environment 'contoso-test': remove the role 'System Administrator'" }
+        }
+    }
+
+    Context 'Ensuring the application users and role privileges' {
+
+        BeforeEach {
+            & $checkAction
+        }
+
+        It 'should pass each application user, the environment and the safeguards' {
+            $PowerPlatformAllowDestructive = $true
+
+            & $usersAction
+
+            Should -Invoke Assert-DataverseApplicationUser -Times 1 -ParameterFilter {
+                $EnvironmentUrl -eq 'https://contoso-test.crm11.dynamics.com' -and $ApplicationUser.appId -eq '33333333-3333-3333-3333-333333333333' -and
+                $Environment.domain -eq 'contoso-test' -and !$NewEnvironment -and $AllowDestructive -and !$WhatIfMode
+            }
+            Should -Invoke Write-Build -Times 1 -ParameterFilter { $Text -eq "The application user 'Contoso pipeline (33333333-3333-3333-3333-333333333333)' in the environment 'contoso-test' matches the configuration" }
+        }
+
+        It 'should pass each role, the environment and the safeguards' {
+            $script:PowerPlatformEnvironment = @{ Domain = 'contoso-test'; Id = $null; Url = $null; Exists = $false }
+            $PowerPlatformWhatIf = $true
+
+            & $privilegesAction
+
+            Should -Invoke Assert-DataverseRolePrivilege -Times 1 -ParameterFilter { $RolePrivilege.role -eq 'Auditor' -and $NewEnvironment -and !$AllowDestructive -and $WhatIfMode }
+            Should -Invoke Write-Build -Times 1 -ParameterFilter { $Text -eq "The privileges of the role 'Auditor' in the environment 'contoso-test' match the configuration" }
+        }
+
+        It 'should add the changes to the list, and report them' {
+            Mock Assert-DataverseApplicationUser { [pscustomobject]@{ Name = 'x'; Id = 'u1'; Changes = @(New-Change -Description 'application user') } }
+            Mock Assert-DataverseRolePrivilege { [pscustomobject]@{ Name = 'Auditor'; Id = 'r1'; Changes = @(New-Change -Action Update -Description "privilege 'prvA': Local to Global") } }
+
+            & $usersAction
+            & $privilegesAction
+
+            $PowerPlatformChanges.Count | Should -Be 2
+            Should -Invoke Write-Build -Times 1 -ParameterFilter { $Text -eq "Created the application user 'Contoso pipeline (33333333-3333-3333-3333-333333333333)' in the environment 'contoso-test': application user" }
+            Should -Invoke Write-Build -Times 1 -ParameterFilter { $Text -eq "Updated the role 'Auditor' in the environment 'contoso-test': privilege 'prvA': Local to Global" }
+        }
+
+        It 'should name an application user without a name by its client ID' {
+            $script:DeploymentConfig.applicationUsers = @(@{ appId = '33333333-3333-3333-3333-333333333333' })
+            & $checkAction
+            Mock Assert-DataverseApplicationUser { [pscustomobject]@{ Name = 'x'; Id = 'u1'; Changes = @(New-Change -Description 'application user') } }
+
+            & $usersAction
+
+            Should -Invoke Write-Build -Times 1 -ParameterFilter { $Text -eq "Created the application user '33333333-3333-3333-3333-333333333333' in the environment 'contoso-test': application user" }
+        }
+
+        It 'should report the changes that <Function> made before an error, and rethrow it' -ForEach @(
+            @{ Function = 'Assert-DataverseApplicationUser'; Action = 'users' }
+            @{ Function = 'Assert-DataverseRolePrivilege'; Action = 'privileges' }
+        ) {
+            Mock $Function {
+                $exception = [System.Exception]::new('The Dataverse Web API returned 403.')
+                $exception.Data['PowerPlatformChanges'] = @(New-Change -Action Update)
+                throw $exception
+            }
+            $run = $Action -eq 'users' ? $usersAction : $privilegesAction
+
+            { & $run } | Should -Throw 'The Dataverse Web API returned 403.'
+            $PowerPlatformChanges.Count | Should -Be 1
         }
     }
 }

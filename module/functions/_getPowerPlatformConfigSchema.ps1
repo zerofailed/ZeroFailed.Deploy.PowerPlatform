@@ -11,7 +11,7 @@ function _getPowerPlatformConfigSchema {
 
         The configuration can hold other top-level settings, such as 'azureTenantId', which other extensions read. The schema doesn't cover them.
 
-        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment', 'ppBillingPolicy', 'ppSolutions', 'entraGroups' and 'dataverseTeams'.
+        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment', 'ppBillingPolicy', 'ppSolutions', 'entraGroups', 'dataverseTeams', 'applicationUsers' and 'rolePrivileges'.
     .EXAMPLE
         $schema = _getPowerPlatformConfigSchema
         $schema.ppEnvironment.Properties.type.AllowedValues
@@ -191,6 +191,75 @@ function _getPowerPlatformConfigSchema {
                     $teams | Group-Object { "$("$($_.entraGroup)".Trim()) ($($_.membershipType))" } | Where-Object Count -gt 1 | ForEach-Object {
                         $first = $_.Group[0]
                         "'dataverseTeams' has $($_.Count) teams for the group '$("$($first.entraGroup)".Trim())' with the membership type '$($first.membershipType)'. A group can have only one team for each membership type."
+                    }
+                }
+            )
+        }
+        applicationUsers = @{
+            Type = 'Array'
+            Items = @{
+                Type = 'Object'
+                Required = $true
+                Properties = @{
+                    # The client ID of the Entra ID application
+                    appId = @{
+                        Type = 'String'
+                        Required = $true
+                        Pattern = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+                        PatternDescription = 'the client ID of an Entra ID application, which is a GUID such as ''00000000-0000-0000-0000-000000000000'''
+                    }
+                    # Only for messages: Dataverse takes the user's name from the application
+                    name = @{ Type = 'String' }
+                    # When it's not set, the deployment doesn't change the user's roles
+                    roles = @{ Type = 'Array'; Items = @{ Type = 'String'; Required = $true; MaxLength = 100 } }
+                }
+            }
+            Rules = @(
+                {
+                    param ($users)
+                    $users | Group-Object { "$($_.appId)".Trim() } | Where-Object Count -gt 1 | ForEach-Object {
+                        "'applicationUsers' has $($_.Count) users for the application '$($_.Name)'. Each application can have only one application user."
+                    }
+                }
+            )
+        }
+        rolePrivileges = @{
+            Type = 'Array'
+            Items = @{
+                Type = 'Object'
+                Required = $true
+                Properties = @{
+                    # The name of a security role in the root business unit
+                    role = @{ Type = 'String'; Required = $true; MaxLength = 100 }
+                    privileges = @{
+                        Type = 'Array'
+                        Required = $true
+                        Items = @{
+                            Type = 'Object'
+                            Required = $true
+                            Properties = @{
+                                # Such as 'prvReadRecordAuditHistory'
+                                name = @{ Type = 'String'; Required = $true }
+                                # Basic is User, Local is Business Unit, Deep is Parent: Child Business Units and Global is Organization. None removes the privilege.
+                                depth = @{ Type = 'String'; Required = $true; AllowedValues = @('Basic', 'Local', 'Deep', 'Global', 'None') }
+                            }
+                        }
+                    }
+                }
+            }
+            Rules = @(
+                {
+                    param ($roles)
+                    $roles | Group-Object { "$($_.role)".Trim() } | Where-Object Count -gt 1 | ForEach-Object {
+                        "'rolePrivileges' has $($_.Count) items for the role '$($_.Name)'. List each role once, with all its privileges."
+                    }
+                }
+                {
+                    param ($roles)
+                    foreach ($role in $roles) {
+                        @($role.privileges) | Where-Object { $null -ne $_ } | Group-Object { "$($_.name)".Trim() } | Where-Object Count -gt 1 | ForEach-Object {
+                            "'rolePrivileges' lists the privilege '$($_.Name)' $($_.Count) times for the role '$("$($role.role)".Trim())'. List each privilege once."
+                        }
                     }
                 }
             )

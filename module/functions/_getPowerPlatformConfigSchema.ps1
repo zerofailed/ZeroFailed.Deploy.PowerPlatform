@@ -11,7 +11,7 @@ function _getPowerPlatformConfigSchema {
 
         The configuration can hold other top-level settings, such as 'azureTenantId', which other extensions read. The schema doesn't cover them.
 
-        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment', 'ppBillingPolicy', 'ppSolutions', 'entraGroups', 'dataverseTeams', 'applicationUsers' and 'rolePrivileges'.
+        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment', 'ppBillingPolicy', 'ppSolutions', 'entraGroups', 'dataverseTeams', 'applicationUsers', 'rolePrivileges', 'dataTables', 'dataStorage' and 'dataRestore'.
     .EXAMPLE
         $schema = _getPowerPlatformConfigSchema
         $schema.ppEnvironment.Properties.type.AllowedValues
@@ -21,6 +21,14 @@ function _getPowerPlatformConfigSchema {
     [CmdletBinding()]
     [OutputType([hashtable])]
     param ()
+
+    $guid = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+    # A user that the restore finds in the target environment, because a user's ID differs in each environment
+    $user = @{
+        Type = 'String'
+        Pattern = "$guid|[^@\s]+@[^@\s]+"
+        PatternDescription = 'a user''s sign-in name, such as ''restore@contoso.com'', or the client ID of an application user''s Entra ID application, which is a GUID'
+    }
 
     @{
         ppEnvironment = @{
@@ -263,6 +271,93 @@ function _getPowerPlatformConfigSchema {
                     }
                 }
             )
+        }
+        # The tables that 'exportDataverseData' exports
+        dataTables = @{
+            Type = 'Array'
+            Items = @{
+                Type = 'Object'
+                Required = $true
+                # A table's logical name on its own exports all its records
+                ShortForm = 'name'
+                Properties = @{
+                    name = @{
+                        Type = 'String'
+                        Required = $true
+                        Pattern = '[a-z][a-z0-9_]*'
+                        PatternDescription = 'a table''s logical name: lowercase letters, digits and underscores, starting with a letter, such as ''account'' or ''contoso_product'''
+                    }
+                    # An OData filter, such as 'statecode eq 0'. Dataverse checks it.
+                    filter = @{ Type = 'String' }
+                }
+            }
+            Rules = @(
+                {
+                    param ($tables)
+                    $tables | Group-Object { $_.name } | Where-Object Count -gt 1 | ForEach-Object {
+                        "'dataTables' lists the table '$($_.Name)' $($_.Count) times. List each table once."
+                    }
+                }
+            )
+        }
+        # Where 'exportDataverseData', and the backup before a restore, upload their exports
+        dataStorage = @{
+            Type = 'Object'
+            Properties = @{
+                # Such as 'https://contosodata.blob.core.windows.net/backups'
+                containerUrl = @{ Type = 'String'; Required = $true }
+                # The start of each export's prefix. The default is 'ppEnvironment.domain'.
+                prefix = @{ Type = 'String' }
+            }
+            Rules = @(
+                {
+                    param ($storage)
+                    try {
+                        # The tasks add the time of the export to the prefix
+                        $null = _resolveAzureBlobLocation -ContainerUrl $storage.containerUrl -Prefix ($storage.prefix ? $storage.prefix : 'export')
+                    }
+                    catch {
+                        "'dataStorage': $($_.Exception.Message)"
+                    }
+                }
+            )
+        }
+        # How 'restoreDataverseData' gives the records to their owners
+        dataRestore = @{
+            Type = 'Object'
+            Properties = @{
+                # The user that owns the records whose owners aren't in the target environment
+                defaultOwner = $user
+                # Maps the ID of an owner in the data onto a user or team in the target environment, of the same kind
+                ownerMap = @{
+                    Type = 'Map'
+                    KeySchema = @{
+                        Type = 'String'
+                        Pattern = $guid
+                        PatternDescription = 'the ID of a user or team in the data, which is a GUID such as ''00000000-0000-0000-0000-000000000000'''
+                    }
+                    Items = @{
+                        Type = 'Object'
+                        Required = $true
+                        # Text is a user
+                        ShortForm = 'user'
+                        Properties = @{
+                            user = $user
+                            team = @{ Type = 'String'; MaxLength = 160 }
+                        }
+                        Rules = @(
+                            {
+                                param ($owner)
+                                if (!$owner.user -eq !$owner.team) {
+                                    "Each owner in 'dataRestore.ownerMap' must be a user, or a hashtable with 'user' or 'team', but not both."
+                                }
+                            }
+                        )
+                    }
+                }
+                # Let the environment's custom plugins, workflows and flows run for the restored records
+                runCustomLogic = @{ Type = 'Boolean'; Default = $false }
+            }
         }
     }
 }

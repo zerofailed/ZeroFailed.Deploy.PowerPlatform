@@ -8,6 +8,14 @@ BeforeAll {
     . $PSScriptRoot/_testConfigValue.ps1
     . $PSScriptRoot/_describeConfigValue.ps1
     . $PSScriptRoot/_isConfigNumber.ps1
+    . $PSScriptRoot/_resolveAzureBlobLocation.ps1
+
+    function Test-Setting {
+        param ([string] $Name, [object] $Value)
+        $script:errors = [System.Collections.Generic.List[string]]::new()
+        $schema = (_getPowerPlatformConfigSchema)[$Name]
+        $script:result = _testConfigValue -Value $Value -Schema $schema -Path $Name -Errors $script:errors
+    }
 
     function Test-Environment {
         param ([hashtable] $Environment)
@@ -55,8 +63,8 @@ BeforeAll {
 
 Describe '_getPowerPlatformConfigSchema' {
 
-    It 'should cover ppEnvironment, ppBillingPolicy, ppSolutions, entraGroups, dataverseTeams, applicationUsers and rolePrivileges' {
-        @((_getPowerPlatformConfigSchema).Keys | Sort-Object) | Should -Be @('applicationUsers', 'dataverseTeams', 'entraGroups', 'ppBillingPolicy', 'ppEnvironment', 'ppSolutions', 'rolePrivileges')
+    It 'should cover ppEnvironment, ppBillingPolicy, ppSolutions, entraGroups, dataverseTeams, applicationUsers, rolePrivileges, dataTables, dataStorage and dataRestore' {
+        @((_getPowerPlatformConfigSchema).Keys | Sort-Object) | Should -Be @('applicationUsers', 'dataRestore', 'dataStorage', 'dataTables', 'dataverseTeams', 'entraGroups', 'ppBillingPolicy', 'ppEnvironment', 'ppSolutions', 'rolePrivileges')
     }
 
     Context 'ppEnvironment' {
@@ -593,6 +601,102 @@ Describe '_getPowerPlatformConfigSchema' {
             $errors | Should -HaveCount 2
             $errors | Should -Contain "'rolePrivileges' has 2 items for the role 'Auditor'. List each role once, with all its privileges."
             $errors | Should -Contain "'rolePrivileges' lists the privilege 'prvA' 2 times for the role 'Auditor'. List each privilege once."
+        }
+    }
+
+    Context 'dataTables' {
+        It 'should accept a table as a name, or as a hashtable with a filter' {
+            Test-List dataTables @('account', @{ name = 'contoso_product'; filter = 'statecode eq 0' }, @{ name = 'contact' })
+
+            $errors | Should -BeNullOrEmpty
+            $result | Should -HaveCount 3
+            $result[0].name | Should -BeExactly 'account'
+            $result[0].filter | Should -BeNullOrEmpty
+            $result[1].filter | Should -BeExactly 'statecode eq 0'
+            $result[2].name | Should -BeExactly 'contact'
+        }
+
+        It 'should reject a name that is not a logical name, a missing name, and an unknown setting' {
+            Test-List dataTables @('Account', @{ filter = 'statecode eq 0' }, @{ name = 'contact'; columns = 'name' })
+
+            $errors | Should -HaveCount 3
+            $errors | Where-Object { $_ -like "'dataTables``[0``].name' is 'Account'. It must be a table's logical name*" } | Should -HaveCount 1
+            $errors | Should -Contain "'dataTables[1].name' is required."
+            $errors | Should -Contain "'dataTables[2].columns' isn't a known setting. The known settings are: filter, name."
+        }
+
+        It 'should reject a table that is listed twice, in either form' {
+            Test-List dataTables @('account', @{ name = 'account'; filter = 'statecode eq 0' })
+
+            $errors | Should -Be @("'dataTables' lists the table 'account' 2 times. List each table once.")
+        }
+    }
+
+    Context 'dataStorage' {
+        It 'should accept a container URL, with or without a prefix' -ForEach @(
+            @{ Prefix = $null }
+            @{ Prefix = 'contoso/prod' }
+        ) {
+            Test-Setting dataStorage @{ containerUrl = 'https://contosodata.blob.core.windows.net/backups'; prefix = $Prefix }
+
+            $errors | Should -BeNullOrEmpty
+            $result.containerUrl | Should -BeExactly 'https://contosodata.blob.core.windows.net/backups'
+            $result.prefix | Should -Be $Prefix
+        }
+
+        It 'should require the container URL' {
+            Test-Setting dataStorage @{ prefix = 'prod' }
+
+            $errors | Should -Be @("'dataStorage.containerUrl' is required.")
+        }
+
+        It 'should reject <Description>' -ForEach @(
+            @{ Description = 'a container URL with a SAS token'; Value = @{ containerUrl = 'https://contosodata.blob.core.windows.net/backups?sig=x' }; Expected = "'dataStorage': The container URL 'https://contosodata.blob.core.windows.net/backups?sig=x' isn't valid.*" }
+            @{ Description = 'a prefix that ends with a dot'; Value = @{ containerUrl = 'https://contosodata.blob.core.windows.net/backups'; prefix = 'prod.' }; Expected = "'dataStorage': The prefix 'prod.' isn't valid.*" }
+        ) {
+            Test-Setting dataStorage $Value
+
+            $errors | Should -HaveCount 1
+            $errors[0] | Should -BeLike $Expected
+        }
+    }
+
+    Context 'dataRestore' {
+        It 'should accept sign-in names and client IDs, and leave custom logic off by default' {
+            $userId = '00000000-0000-0000-0000-00000000000a'
+            Test-Setting dataRestore @{ defaultOwner = ' restore@contoso.com '; ownerMap = @{ $userId = '00000000-0000-0000-0000-00000000000B' } }
+
+            $errors | Should -BeNullOrEmpty
+            $result.defaultOwner | Should -BeExactly 'restore@contoso.com'
+            $result.ownerMap[$userId].user | Should -BeExactly '00000000-0000-0000-0000-00000000000B'
+            $result.ownerMap[$userId].team | Should -BeNullOrEmpty
+            $result.runCustomLogic | Should -BeFalse
+        }
+
+        It 'should accept a team, or a user as a hashtable' {
+            Test-Setting dataRestore @{ ownerMap = @{ '00000000-0000-0000-0000-00000000000a' = @{ team = 'Contoso makers' }; '00000000-0000-0000-0000-00000000000b' = @{ user = 'a@contoso.com' } } }
+
+            $errors | Should -BeNullOrEmpty
+            $result.ownerMap['00000000-0000-0000-0000-00000000000a'].team | Should -BeExactly 'Contoso makers'
+            $result.ownerMap['00000000-0000-0000-0000-00000000000b'].user | Should -BeExactly 'a@contoso.com'
+        }
+
+        It 'should reject an owner that has <Case>' -ForEach @(
+            @{ Case = 'both a user and a team'; Owner = @{ user = 'a@contoso.com'; team = 'Makers' } }
+            @{ Case = 'neither'; Owner = @{} }
+        ) {
+            Test-Setting dataRestore @{ ownerMap = @{ '00000000-0000-0000-0000-00000000000a' = $Owner } }
+
+            $errors | Should -Be @("Each owner in 'dataRestore.ownerMap' must be a user, or a hashtable with 'user' or 'team', but not both.")
+        }
+
+        It 'should reject an owner that is neither a sign-in name nor a GUID, and a key that is not a GUID' {
+            Test-Setting dataRestore @{ defaultOwner = 'Restore User'; ownerMap = @{ 'someone@contoso.com' = 'a@contoso.com'; '00000000-0000-0000-0000-00000000000a' = ' ' }; runCustomLogic = 'yes' }
+
+            $errors | Should -HaveCount 3
+            $errors | Where-Object { $_ -like "'dataRestore.defaultOwner' is 'Restore User'. It must be a user's sign-in name*" } | Should -HaveCount 1
+            $errors | Where-Object { $_ -like "'dataRestore.ownerMap' has the key 'someone@contoso.com'. Each key must be the ID of a user or team in the data*" } | Should -HaveCount 1
+            $errors | Should -Contain "'dataRestore.ownerMap['00000000-0000-0000-0000-00000000000a']' is required."
         }
     }
 }

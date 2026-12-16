@@ -13,12 +13,13 @@ function _testConfigValue {
         - An Integer is an [int], even when the configuration gives digits as text.
         - A String with AllowedValues has the spelling from the schema, whatever its case in the configuration.
         - An Object is a hashtable whose keys have the spelling from the schema. Settings that the configuration leaves out get their Default, or $null.
+        - A Map is a hashtable whose keys have no spaces at either end.
 
         A missing value is $null, an empty string or a string of spaces. The function adds an error for a missing value only when the schema says it's Required. Otherwise it returns the Default, or $null.
 
         A schema is a hashtable with these keys:
 
-        - Type: 'String', 'Integer', 'Boolean', 'Object' or 'Array'. Required.
+        - Type: 'String', 'Integer', 'Boolean', 'Object', 'Array' or 'Map'. Required. A Map is a hashtable whose keys the configuration chooses, such as IDs, rather than names of settings.
         - Required: when $true, a missing value is an error.
         - Default: the value to return when the value is missing and isn't Required.
         - AllowedValues: for a String, the values it can have. The comparison ignores case. A String with AllowedValues doesn't use MaxLength or Pattern.
@@ -26,8 +27,10 @@ function _testConfigValue {
         - MaxLength: for a String, the most characters it can have.
         - Minimum and Maximum: for an Integer, the smallest and largest values it can have.
         - Properties: for an Object, a hashtable of the schemas of its settings. A setting that isn't in Properties is an error, because it's probably a typing mistake.
+        - ShortForm: for an Object, the name of the setting that a value given as text sets. For example, with ShortForm 'name', the text 'account' is the same as @{ name = 'account' }.
         - Rules: for an Object or an Array, scriptblocks that check settings together, such as names that must be unique in a list. Each one receives the Object or the list of items in its normal form, and returns a message for each problem. They run once each setting or item has a valid value, so that they never see a value that isn't in its normal form. An unknown setting doesn't stop the rules of an Object.
-        - Items: for an Array, the schema of each item.
+        - Items: for an Array, the schema of each item. For a Map, the schema of each value.
+        - KeySchema: for a Map, the schema of each key: a String, which can have a Pattern and PatternDescription. A key can't be empty.
     .PARAMETER Value
         The value to check.
     .PARAMETER Schema
@@ -136,15 +139,20 @@ function _testConfigValue {
         }
 
         'Object' {
+            if ($Value -is [string] -and $Schema.ShortForm) {
+                $Value = @{ $Schema.ShortForm = $Value }
+            }
             if ($Value -isnot [System.Collections.IDictionary]) {
-                $Errors.Add("'$Path' must be a hashtable, such as @{ ... }, but it's $(_describeConfigValue $Value).")
+                $expected = $Schema.ShortForm ? "text or a hashtable, such as @{ $($Schema.ShortForm) = ... }" : 'a hashtable, such as @{ ... }'
+                $Errors.Add("'$Path' must be $expected, but it's $(_describeConfigValue $Value).")
                 return $null
             }
 
             $properties = $Schema.Properties ?? @{}
             # Sort the names, so that the order of the messages and settings doesn't depend on the hashtable
             $knownNames = @($properties.Keys | Sort-Object)
-            foreach ($key in @($Value.Keys | Sort-Object)) {
+            # get_Keys(), because '.Keys' gives the value of a setting named 'keys'
+            foreach ($key in @($Value.get_Keys() | Sort-Object)) {
                 if ($knownNames -notcontains $key) {
                     $Errors.Add("'$Path.$key' isn't a known setting. The known settings are: $($knownNames -join ', ').")
                 }
@@ -154,7 +162,7 @@ function _testConfigValue {
             $errorCount = $Errors.Count
             $result = @{}
             foreach ($name in $knownNames) {
-                $key = @($Value.Keys) | Where-Object { $_ -eq $name } | Select-Object -First 1
+                $key = @($Value.get_Keys()) | Where-Object { $_ -eq $name } | Select-Object -First 1
                 $item = $null -ne $key ? $Value[$key] : $null
                 $result[$name] = _testConfigValue -Value $item -Schema $properties[$name] -Path "$Path.$name" -Errors $Errors
             }
@@ -199,8 +207,40 @@ function _testConfigValue {
             return , $items
         }
 
+        'Map' {
+            if (!$Schema.Items -or !$Schema.KeySchema -or $Schema.KeySchema.Type -ne 'String') {
+                throw "The schema for '$Path' has the type 'Map', but no Items, or a KeySchema that isn't a String."
+            }
+            if ($Value -isnot [System.Collections.IDictionary]) {
+                $Errors.Add("'$Path' must be a hashtable, such as @{ ... }, but it's $(_describeConfigValue $Value).")
+                return $null
+            }
+            $result = @{}
+            # Sort the keys, so that the order of the messages doesn't depend on the hashtable
+            # get_Keys(), because '.Keys' gives the value of an entry named 'keys'
+            foreach ($key in @($Value.get_Keys() | Sort-Object)) {
+                # Check the key first, so that a wrong key gives one error
+                $name = "$key".Trim()
+                if (!$name) {
+                    $Errors.Add("'$Path' has an empty key.")
+                    continue
+                }
+                if ($Schema.KeySchema.Pattern -and $name -cnotmatch "^(?:$($Schema.KeySchema.Pattern))$") {
+                    $Errors.Add("'$Path' has the key '$name'. Each key must be $($Schema.KeySchema.PatternDescription).")
+                    continue
+                }
+                # A PowerShell hashtable ignores the case of its keys, so 'a' and 'A ' are the same key
+                if ($result.ContainsKey($name)) {
+                    $Errors.Add("'$Path' has the key '$name' more than once.")
+                    continue
+                }
+                $result[$name] = _testConfigValue -Value $Value[$key] -Schema $Schema.Items -Path "$Path['$name']" -Errors $Errors
+            }
+            return $result
+        }
+
         default {
-            throw "The schema for '$Path' has the type '$($Schema.Type)'. It must be String, Integer, Boolean, Object or Array."
+            throw "The schema for '$Path' has the type '$($Schema.Type)'. It must be String, Integer, Boolean, Object, Array or Map."
         }
     }
 }

@@ -54,52 +54,29 @@ function Read-DataverseTableData {
         }
     }
     $manifest = & $readJson $manifestPath
-    if ($manifest -isnot [System.Collections.IDictionary]) {
-        throw "The manifest '$manifestPath' must hold a JSON object."
-    }
-    if ("$($manifest['formatVersion'])" -ne '1') {
-        throw "The manifest '$manifestPath' has the format version '$($manifest['formatVersion'])'. This version of the extension reads format version 1."
-    }
+    # The function assigns the list before going through it, because it returns the list as one object
+    $files = _getDataverseExportFiles -Manifest $manifest -Source $manifestPath
 
-    # Each part names a file, so it must be a plain name, which can't lead outside the folder
-    $readPart = {
-        param ($Kind, $Entry, $CountName, $Pattern)
-        $name = $Entry -is [System.Collections.IDictionary] ? "$($Entry['name'])" : ''
-        if ($name -cnotmatch $Pattern) {
-            throw "The manifest '$manifestPath' lists $Kind '$name', which isn't a valid name."
-        }
-        $file = Join-Path $folder ($Kind -eq 'the table' ? 'tables' : 'manyToMany') "$name.json"
+    $tables = [ordered]@{}
+    $manyToMany = @{}
+    foreach ($entry in $files) {
+        $file = Join-Path $folder $entry.RelativePath
         if (!(Test-Path -LiteralPath $file -PathType Leaf)) {
-            throw "The export in '$folder' has no file for $Kind '$name'. It should be '$file'."
+            throw "The export in '$folder' has no file for the $($entry.Kind) '$($entry.Name)'. It should be '$file'."
         }
         $items = & $readJson $file
         if ($items -isnot [array]) {
             throw "The file '$file' must hold a JSON array."
         }
-        if ("$($items.Count)" -ne "$($Entry[$CountName])") {
-            throw "The file '$file' has $($items.Count) $CountName, but the manifest says $($Entry[$CountName]). The export may be incomplete."
+        if ("$($items.Count)" -ne "$($entry.Count)") {
+            throw "The file '$file' has $($items.Count) $($entry.CountName), but the manifest says $($entry.Count). The export may be incomplete."
         }
-        @{ Name = $name; Items = $items }
-    }
-
-    $tables = [ordered]@{}
-    foreach ($entry in @($manifest['tables'] | Where-Object { $null -ne $_ })) {
-        $part = & $readPart 'the table' $entry 'records' '^[a-z0-9_]+\z'
-        if ($tables.Contains($part.Name)) {
-            throw "The manifest '$manifestPath' lists the table '$($part.Name)' more than once."
+        if ($entry.Kind -eq 'table') {
+            $tables[$entry.Name] = $items
         }
-        $tables[$part.Name] = $part.Items
-    }
-    if ($tables.Count -eq 0) {
-        throw "The manifest '$manifestPath' lists no tables."
-    }
-    $manyToMany = @{}
-    foreach ($entry in @($manifest['manyToMany'] | Where-Object { $null -ne $_ })) {
-        $part = & $readPart 'the relationship' $entry 'associations' '^[A-Za-z0-9_]+\z'
-        if ($manyToMany.ContainsKey($part.Name)) {
-            throw "The manifest '$manifestPath' lists the relationship '$($part.Name)' more than once."
+        else {
+            $manyToMany[$entry.Name] = $items
         }
-        $manyToMany[$part.Name] = $part.Items
     }
 
     @{ Tables = $tables; ManyToMany = $manyToMany }

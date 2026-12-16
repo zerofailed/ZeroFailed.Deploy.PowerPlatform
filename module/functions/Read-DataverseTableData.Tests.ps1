@@ -6,6 +6,7 @@ BeforeAll {
     # sut
     . $PSCommandPath.Replace('.Tests.ps1', '.ps1')
     . $PSScriptRoot/_convertFromDataverseJson.ps1
+    . $PSScriptRoot/_getDataverseExportFiles.ps1
     . $PSScriptRoot/_convertJsonElement.ps1
 
     function Write-File {
@@ -60,6 +61,7 @@ Describe 'Read-DataverseTableData' {
         @{ Case = 'a table name that is not lowercase'; Name = 'manifest.json'; Text = '{"formatVersion":1,"tables":[{"name":"ZFS_Product","records":2}]}'; Expected = "The manifest '*manifest.json' lists the table 'ZFS_Product', which isn't a valid name." }
         @{ Case = 'a table that is there twice'; Name = 'manifest.json'; Text = '{"formatVersion":1,"tables":[{"name":"zfs_category","records":0},{"name":"zfs_category","records":0}]}'; Expected = "The manifest '*manifest.json' lists the table 'zfs_category' more than once." }
         @{ Case = 'a relationship that is there twice'; Name = 'manifest.json'; Text = '{"formatVersion":1,"tables":[{"name":"zfs_category","records":0}],"manyToMany":[{"name":"zfs_product_zfs_category","associations":1},{"name":"zfs_product_zfs_category","associations":1}]}'; Expected = "The manifest '*manifest.json' lists the relationship 'zfs_product_zfs_category' more than once." }
+        @{ Case = 'relationships whose names differ only in case'; Name = 'manifest.json'; Text = '{"formatVersion":1,"tables":[{"name":"zfs_category","records":0}],"manyToMany":[{"name":"zfs_Prod_Cat","associations":1},{"name":"zfs_prod_cat","associations":1}]}'; Expected = "The manifest '*manifest.json' lists the relationship 'zfs_prod_cat' more than once." }
         @{ Case = 'an unknown format'; Name = 'manifest.json'; Text = '{"formatVersion":2,"tables":[]}'; Expected = "The manifest '*manifest.json' has the format version '2'. This version of the extension reads format version 1." }
         @{ Case = 'no tables'; Name = 'manifest.json'; Text = '{"formatVersion":1,"tables":[]}'; Expected = "The manifest '*manifest.json' lists no tables." }
         @{ Case = 'a name that could leave the folder'; Name = 'manifest.json'; Text = '{"formatVersion":1,"tables":[{"name":"../x","records":0}]}'; Expected = "The manifest '*manifest.json' lists the table '../x', which isn't a valid name." }

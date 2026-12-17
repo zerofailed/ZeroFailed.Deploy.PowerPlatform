@@ -269,6 +269,35 @@ How the `restoreDataverseData` task gives the restored records to their owners, 
 | `ownerMap`       | Hashtable | `$null`  | Maps the ID of an owner in the data onto an owner in the target environment of the same kind. Give a user as for `defaultOwner`, or as `@{ user = '...' }`. A team is `@{ team = '<name>' }`. Map the teams that own records, because a team that `ensureDataverseTeams` creates gets a new ID in each environment. |
 | `runCustomLogic` | Boolean   | `$false` | When true, the environment's custom plugins, workflows and Power Automate flows run for the restored records. |
 
+### smokeTests
+
+The tables and apps that the `testPowerPlatformEnvironment` task checks after a deployment. See [Smoke tests](#smoke-tests).
+
+```powershell
+# config/common.ps1
+@{
+    smokeTests = @{
+        tables = @(
+            'contoso_product'
+            @{ name = 'contoso_category'; minimumRecords = 1 }
+        )
+        apps = @('contoso_Products')
+    }
+}
+```
+
+| Name     | Type         | Default | Description |
+| -------- | ------------ | ------- | ----------- |
+| `tables` | List         | `$null` | The tables to check. Each item is a table's logical name, or a hashtable with `name` and `minimumRecords`. The list can have each table once. |
+| `apps`   | List of text | `$null` | The apps to check, each by its unique name or its display name, such as `Contoso Products`. A model-driven app's unique name is like `contoso_Products`, and a canvas app's is like `contoso_products_1a2b3`. The list can have each app once. |
+
+Each table has these settings:
+
+| Name             | Type         | Default | Description |
+| ---------------- | ------------ | ------- | ----------- |
+| `name`           | Text         |         | Required. The table's logical name, such as `contoso_product`. |
+| `minimumRecords` | Whole number | `0`     | The fewest records that the table must have, from 0 to 5000. With 0, a table with no records passes. |
+
 ### Properties
 
 | Name                              | Default Value | ENV Override                        | Description |
@@ -826,5 +855,38 @@ Other details:
 | [`Get-DataverseTableLoadOrder`](docs/functions/Get-DataverseTableLoadOrder.md) | Works out the order in which to restore the data of some Dataverse tables, and which lookups to set in a second pass, from the lookups between the tables. |
 | [`Import-DataverseTableData`](docs/functions/Import-DataverseTableData.md) | Restores the records of some Dataverse tables, with their IDs, lookups, owners, states and many-to-many relationships. |
 | [`Read-DataverseTableData`](docs/functions/Read-DataverseTableData.md) | Reads the files of a data export from a folder, ready for Import-DataverseTableData. |
+
+## Smoke tests
+
+The `testPowerPlatformEnvironment` task checks, after a deployment, that the environment works at all. It runs in the `Test` stage, and checks the tables and apps in [`smokeTests`](#smoketests) through the Dataverse Web API. It only reads. It makes every check, and then fails the deployment if a check failed. When the configuration has no tables or apps, it does nothing, and doesn't sign in. In the `Init` stage, before `connectAzure` signs in, the `checkPowerPlatformSmokeTests` task checks the setting.
+
+`Invoke-DataverseSmokeTest` makes these checks:
+
+- Each table exists, and the test can read up to 5 of its records. A table with `minimumRecords` must have at least that many records, and the test reads up to that many. It reads only each record's ID, so that a large minimum stays quick.
+- Each app exists: a model-driven app, or else a canvas app, with that unique name or display name. When two apps have the same display name, either one passes the check, so use the unique name to check a particular app.
+
+An error from Dataverse, such as a missing privilege, fails the check, and the message says why. The deployment's identity needs permission to read each table and app, which the System Administrator role gives.
+
+The task doesn't depend on `importSolutions`, so you can run the `Test` stage on its own against an environment that an earlier run deployed. In what-if mode, a failed check gives a warning, because the run didn't import the solutions. When a what-if run would create the environment, the task doesn't run the checks.
+
+### Properties
+
+| Name                          | Default Value | ENV Override                    | Description |
+| ----------------------------- | ------------- | ------------------------------- | ----------- |
+| `SkipPowerPlatformSmokeTests` | $false        | `ZF_DEPLOY_PP_SKIP_SMOKE_TESTS` | When true, the `testPowerPlatformEnvironment` task doesn't run the smoke tests. |
+
+### Tasks
+
+| Name                           | Description |
+| ------------------------------ | ----------- |
+| `testPowerPlatformEnvironment` | Checks that the tables and apps in `smokeTests` exist, and that each table's records can be read. Runs in the `Test` stage. |
+| `checkPowerPlatformSmokeTests` | Checks the `smokeTests` setting. Runs in the `Init` stage, before `connectAzure` signs in. |
+| `runPowerPlatformSmokeTests`   | Signs in with `connectAzure`, and calls `Invoke-DataverseSmokeTest`. Runs as part of `testPowerPlatformEnvironment`, and only when the setting lists tables or apps. |
+
+### Functions
+
+| Name | Description |
+| ---- | ----------- |
+| [`Invoke-DataverseSmokeTest`](docs/functions/Invoke-DataverseSmokeTest.md) | Checks that the tables and apps of a deployment exist in a Dataverse environment, and that each table's records can be read. |
 
 <!-- END_GENERATED_HELP -->

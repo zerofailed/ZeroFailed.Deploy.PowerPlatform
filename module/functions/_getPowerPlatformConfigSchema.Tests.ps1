@@ -63,8 +63,8 @@ BeforeAll {
 
 Describe '_getPowerPlatformConfigSchema' {
 
-    It 'should cover ppEnvironment, ppBillingPolicy, ppSolutions, entraGroups, dataverseTeams, applicationUsers, rolePrivileges, dataTables, dataStorage and dataRestore' {
-        @((_getPowerPlatformConfigSchema).Keys | Sort-Object) | Should -Be @('applicationUsers', 'dataRestore', 'dataStorage', 'dataTables', 'dataverseTeams', 'entraGroups', 'ppBillingPolicy', 'ppEnvironment', 'ppSolutions', 'rolePrivileges')
+    It 'should cover ppEnvironment, ppBillingPolicy, ppSolutions, entraGroups, dataverseTeams, applicationUsers, rolePrivileges, dataTables, dataStorage, dataRestore and smokeTests' {
+        @((_getPowerPlatformConfigSchema).Keys | Sort-Object) | Should -Be @('applicationUsers', 'dataRestore', 'dataStorage', 'dataTables', 'dataverseTeams', 'entraGroups', 'ppBillingPolicy', 'ppEnvironment', 'ppSolutions', 'rolePrivileges', 'smokeTests')
     }
 
     Context 'ppEnvironment' {
@@ -697,6 +697,35 @@ Describe '_getPowerPlatformConfigSchema' {
             $errors | Where-Object { $_ -like "'dataRestore.defaultOwner' is 'Restore User'. It must be a user's sign-in name*" } | Should -HaveCount 1
             $errors | Where-Object { $_ -like "'dataRestore.ownerMap' has the key 'someone@contoso.com'. Each key must be the ID of a user or team in the data*" } | Should -HaveCount 1
             $errors | Should -Contain "'dataRestore.ownerMap['00000000-0000-0000-0000-00000000000a']' is required."
+        }
+    }
+
+    Context 'smokeTests' {
+        It 'should accept tables as names or hashtables, and apps, and set the minimum to 0' {
+            Test-Setting smokeTests @{ tables = @('contoso_product', @{ name = 'contoso_category'; minimumRecords = '3' }); apps = @(' contoso_Products ') }
+
+            $errors | Should -BeNullOrEmpty
+            $result.tables[0].name | Should -BeExactly 'contoso_product'
+            $result.tables[0].minimumRecords | Should -Be 0
+            $result.tables[1].minimumRecords | Should -Be 3
+            $result.apps | Should -Be @('contoso_Products')
+        }
+
+        It 'should reject a table that is not a logical name, a minimum out of range, and a blank app' {
+            Test-Setting smokeTests @{ tables = @('Contoso', @{ name = 'contoso_category'; minimumRecords = 5001 }); apps = @(' ') }
+
+            $errors | Should -HaveCount 3
+            $errors | Where-Object { $_ -like "'smokeTests.tables``[0``].name' is 'Contoso'. It must be a table's logical name*" } | Should -HaveCount 1
+            $errors | Should -Contain "'smokeTests.tables[1].minimumRecords' is 5001. It must be from 0 to 5000."
+            $errors | Should -Contain "'smokeTests.apps[0]' is required."
+        }
+
+        It 'should reject a table or an app that is listed twice' {
+            Test-Setting smokeTests @{ tables = @('contoso_product', @{ name = 'contoso_product'; minimumRecords = 1 }); apps = @('a', 'a') }
+
+            $errors | Should -HaveCount 2
+            $errors | Should -Contain "'smokeTests.tables' lists the table 'contoso_product' 2 times. List each table once."
+            $errors | Should -Contain "'smokeTests.apps' lists the app 'a' 2 times. List each app once."
         }
     }
 }

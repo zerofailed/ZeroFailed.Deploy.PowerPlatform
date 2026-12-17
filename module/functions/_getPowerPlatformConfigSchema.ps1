@@ -11,7 +11,7 @@ function _getPowerPlatformConfigSchema {
 
         The configuration can hold other top-level settings, such as 'azureTenantId', which other extensions read. The schema doesn't cover them.
 
-        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment', 'ppBillingPolicy', 'ppSolutions', 'entraGroups', 'dataverseTeams', 'applicationUsers', 'rolePrivileges', 'dataTables', 'dataStorage' and 'dataRestore'.
+        The tasks that read a setting add it here when they're added to the extension. So far, the schema covers 'ppEnvironment', 'ppBillingPolicy', 'ppSolutions', 'entraGroups', 'dataverseTeams', 'applicationUsers', 'rolePrivileges', 'dataTables', 'dataStorage', 'dataRestore' and 'smokeTests'.
     .EXAMPLE
         $schema = _getPowerPlatformConfigSchema
         $schema.ppEnvironment.Properties.type.AllowedValues
@@ -357,6 +357,51 @@ function _getPowerPlatformConfigSchema {
                 }
                 # Let the environment's custom plugins, workflows and flows run for the restored records
                 runCustomLogic = @{ Type = 'Boolean'; Default = $false }
+            }
+        }
+        # What the 'testPowerPlatformEnvironment' task checks after a deployment
+        smokeTests = @{
+            Type = 'Object'
+            Properties = @{
+                tables = @{
+                    Type = 'Array'
+                    Items = @{
+                        Type = 'Object'
+                        Required = $true
+                        # A table's logical name on its own needs no records
+                        ShortForm = 'name'
+                        Properties = @{
+                            name = @{
+                                Type = 'String'
+                                Required = $true
+                                Pattern = '[a-z][a-z0-9_]*'
+                                PatternDescription = 'a table''s logical name: lowercase letters, digits and underscores, starting with a letter, such as ''account'' or ''contoso_product'''
+                            }
+                            minimumRecords = @{ Type = 'Integer'; Minimum = 0; Maximum = 5000; Default = 0 }
+                        }
+                    }
+                    Rules = @(
+                        {
+                            param ($tables)
+                            $tables | Group-Object { $_.name } | Where-Object Count -gt 1 | ForEach-Object {
+                                "'smokeTests.tables' lists the table '$($_.Name)' $($_.Count) times. List each table once."
+                            }
+                        }
+                    )
+                }
+                # An app's unique name or display name: a model-driven app, or else a canvas app
+                apps = @{
+                    Type = 'Array'
+                    Items = @{ Type = 'String'; Required = $true }
+                    Rules = @(
+                        {
+                            param ($apps)
+                            $apps | Group-Object | Where-Object Count -gt 1 | ForEach-Object {
+                                "'smokeTests.apps' lists the app '$($_.Name)' $($_.Count) times. List each app once."
+                            }
+                        }
+                    )
+                }
             }
         }
     }
